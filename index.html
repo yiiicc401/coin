@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>加密貨幣即時看盤與分析</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header>
+  <h1>加密貨幣即時看盤與分析</h1>
+  <div class="head-right">
+    <div class="tf" id="cur-toggle">
+      <button data-cur="USDT">USDT</button>
+      <button data-cur="TWD">台幣 TWD</button>
+    </div>
+    <span id="rate-info" class="muted" title="點一下可手動設定匯率"></span>
+    <div id="conn" class="conn off">● 連線中…</div>
+  </div>
+</header>
+
+<div class="disclaimer">
+  ⚠️ 本站的「建議」與「預測」是用技術指標與統計模型自動計算出來的，只能當參考，<b>不是投資建議</b>。加密貨幣波動很大，沒有任何模型能準確預測未來價格，請自行判斷並控管風險。
+</div>
+
+<main>
+  <section class="panel" id="watch-panel">
+    <div class="panel-head">
+      <h2>自選清單</h2>
+      <form id="add-form">
+        <input id="add-input" placeholder="代號，例如 ADA" maxlength="12" />
+        <button type="submit">加入</button>
+      </form>
+    </div>
+    <table id="watch-table">
+      <thead><tr><th>幣種</th><th>價格 (<span class="cur">USDT</span>)</th><th>24h</th><th>長期訊號</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section class="panel" id="detail-panel">
+    <div class="panel-head">
+      <h2 id="detail-title">—</h2>
+      <div class="tf" id="tf">
+        <button data-tf="1h" class="on">1 小時</button>
+        <button data-tf="4h">4 小時</button>
+        <button data-tf="1d">日線</button>
+      </div>
+    </div>
+    <div class="price-line">
+      <span id="detail-price">—</span>
+      <span id="detail-change"></span>
+    </div>
+    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+    <div class="legend">
+      <span><i style="background:#f0b90b"></i>MA20</span>
+      <span><i style="background:#4aa3ff"></i>MA50</span>
+      <span><i style="background:rgba(160,120,255,.6)"></i>預測區間 (1σ / 2σ)</span>
+    </div>
+
+    <div class="advice-grid">
+      <div class="card" id="short-card"></div>
+      <div class="card" id="long-card"></div>
+    </div>
+
+    <div class="card" id="forecast-card"></div>
+  </section>
+
+  <section class="panel" id="portfolio-panel">
+    <div class="panel-head">
+      <h2>我的持倉</h2>
+      <form id="hold-form">
+        <input id="hold-sym" placeholder="代號" maxlength="12" />
+        <input id="hold-qty" type="number" step="any" min="0" placeholder="數量" />
+        <input id="hold-cost" type="number" step="any" min="0" placeholder="平均成本 (USDT)" />
+        <button type="submit">新增 / 更新</button>
+      </form>
+    </div>
+    <table id="hold-table">
+      <thead><tr><th>幣種</th><th>數量</th><th>成本</th><th>現價</th><th>市值</th><th>損益</th><th>佔比</th><th></th></tr></thead>
+      <tbody></tbody>
+      <tfoot><tr><td colspan="4">合計</td><td id="tot-val">—</td><td id="tot-pl">—</td><td></td><td></td></tr></tfoot>
+    </table>
+    <p class="note">持倉資料只存在你自己的瀏覽器（localStorage），不會上傳到任何地方。</p>
+  </section>
+
+  <section class="panel" id="alert-panel">
+    <div class="panel-head">
+      <h2>價格通知</h2>
+      <form id="alert-form">
+        <input id="alert-sym" placeholder="代號" maxlength="12" />
+        <select id="alert-dir">
+          <option value="above">價格漲到 ≥</option>
+          <option value="below">價格跌到 ≤</option>
+          <option value="change">24h 漲跌幅超過 ±%</option>
+        </select>
+        <input id="alert-val" type="number" step="any" min="0" placeholder="價格" />
+        <button type="submit">新增通知</button>
+      </form>
+    </div>
+    <table id="alert-table">
+      <thead><tr><th>幣種</th><th>條件</th><th>現價 / 24h</th><th>狀態</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="note">通知會以瀏覽器桌面通知 + 提示音 + 頁面提示跳出，觸發後自動暫停（可按「重新啟用」）。<b>網頁需要保持開啟</b>（可放在背景分頁）才能收到通知。</p>
+  </section>
+</main>
+
+<div id="toasts"></div>
+<footer>資料來源：Binance 公開行情 API（免金鑰）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
