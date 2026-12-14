@@ -1,6 +1,8 @@
 name = "coin-line-bot"
 main = "src/index.js"
 compatibility_date = "2024-11-01"
+# Cloudflare 帳號 ID（不是密碼，可公開）
+account_id = "94e741ed6847734b4fcc0e675dfc77b0"
 
 # 每分鐘檢查一次價格通知與模擬交易掛單
 [triggers]

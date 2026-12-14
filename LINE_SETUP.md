@@ -46,7 +46,7 @@ LINE 小幫手要用它讀寫你們在 Firebase 的資料。
 
 1. 到 <https://dash.cloudflare.com/sign-up> 註冊（免費，不用綁信用卡）。
 2. 左側 **Workers & Pages**：第一次進來會請你設定 `workers.dev` 子網域（例如 `yiiicc401`），設定好就行，不用建立任何 Worker。
-3. 在同一頁右側找到 **Account ID**，複製下來（不算密碼，但一樣放到 GitHub Secrets 比較方便）。
+3. Account ID 已寫在 `worker/wrangler.toml` 的 `account_id`（不是密碼）；換帳號時改那裡即可。
 4. 右上角頭像 → **My Profile** → **API Tokens** →「Create Token」→ 範本選 **Edit Cloudflare Workers** →「Use template」：
    - Account Resources：Include → 你的帳號
    - Zone Resources：Include → All zones
@@ -62,7 +62,6 @@ LINE 小幫手要用它讀寫你們在 Firebase 的資料。
 | `LINE_CHANNEL_ACCESS_TOKEN` | 密碼 ② |
 | `FIREBASE_SERVICE_ACCOUNT` | 密碼 ③（JSON 檔的完整內容） |
 | `CLOUDFLARE_API_TOKEN` | 密碼 ④ |
-| `CLOUDFLARE_ACCOUNT_ID` | 第 3 步的 Account ID |
 
 ## 第 5 步：部署 LINE 小幫手
 
