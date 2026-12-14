@@ -1,0 +1,457 @@
+// LINE 通知小幫手（Cloudflare Worker）
+// 1. /webhook：接收 LINE 訊息，處理「綁定碼」、「狀態」、「解除綁定」等指令
+// 2. 每分鐘排程：替已綁定 LINE 的使用者檢查價格通知與模擬交易掛單，觸發時推播到 LINE
+// 機密（由 GitHub Actions 設定）：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN、FIREBASE_SERVICE_ACCOUNT
+
+const LINE_API = 'https://api.line.me/v2/bot';
+const BINANCE = ['https://data-api.binance.vision', 'https://api.binance.com'];
+const GECKO = 'https://api.coingecko.com/api/v3';
+const FH = 'https://finnhub.io/api/v1';
+const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
+const RECENT = 15 * 60_000;        // 網頁端已觸發 / 成交的事件，15 分鐘內補發到 LINE
+const SENT_KEEP = 7 * 86_400_000;  // 已推播紀錄保留 7 天
+const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (url.pathname === '/webhook' && req.method === 'POST') return handleWebhook(req, env);
+    return new Response('coin-line-bot OK');
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runCheck(env, event.scheduledTime || Date.now()));
+  },
+};
+
+/* ================= 工具 ================= */
+const te = new TextEncoder();
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64url = x => (typeof x === 'string' ? btoa(unescape(encodeURIComponent(x))) : b64(x)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function getJSON(url, init) {
+  const r = await fetch(url, init);
+  if (!r.ok) throw new Error(`${r.status} ${url.split('?')[0]}`);
+  return r.json();
+}
+
+/* ================= Firestore（REST + 服務帳戶） ================= */
+let tokenCache = null;
+const sa = env => (env._sa ||= JSON.parse(env.FIREBASE_SERVICE_ACCOUNT));
+
+async function gToken(env) {
+  if (tokenCache && tokenCache.exp > Date.now() + 60_000) return tokenCache.token;
+  const s = sa(env), now = Math.floor(Date.now() / 1000);
+  const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = b64url(JSON.stringify({
+    iss: s.client_email, scope: 'https://www.googleapis.com/auth/datastore',
+    aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600,
+  }));
+  const pem = s.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const key = await crypto.subtle.importKey('pkcs8', unb64(pem), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, te.encode(`${head}.${claim}`)));
+  const j = await getJSON('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${head}.${claim}.${sig}` }),
+  });
+  tokenCache = { token: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 };
+  return tokenCache.token;
+}
+const fsBase = env => `https://firestore.googleapis.com/v1/projects/${sa(env).project_id}/databases/(default)/documents`;
+async function fsReq(env, path, init = {}) {
+  const r = await fetch(path.startsWith('http') ? path : `${fsBase(env)}/${path}`, {
+    ...init, headers: { authorization: `Bearer ${await gToken(env)}`, 'content-type': 'application/json' },
+  });
+  if (r.status === 404) return null;
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(`Firestore ${r.status}: ${j.error?.message || ''}`); e.status = j.error?.status; throw e; }
+  return j;
+}
+
+export function enc(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') {
+    if (!isFinite(v)) return { nullValue: null };
+    return Number.isSafeInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  }
+  if (typeof v === 'string') return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(enc) } };
+  return { mapValue: { fields: encFields(v) } };
+}
+const encFields = o => Object.fromEntries(Object.entries(o).filter(([, x]) => x !== undefined).map(([k, x]) => [k, enc(x)]));
+export function dec(v) {
+  if (!v || 'nullValue' in v) return null;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('stringValue' in v) return v.stringValue;
+  if ('timestampValue' in v) return Date.parse(v.timestampValue);
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(dec);
+  if ('mapValue' in v) return decFields(v.mapValue.fields);
+  return null;
+}
+const decFields = f => Object.fromEntries(Object.entries(f || {}).map(([k, x]) => [k, dec(x)]));
+const docOut = d => d && { id: d.name.split('/').pop(), data: decFields(d.fields), updateTime: d.updateTime };
+
+const getDoc = async (env, path) => docOut(await fsReq(env, path));
+async function listDocs(env, coll) {
+  const out = []; let page = '';
+  do {
+    const j = await fsReq(env, `${coll}?pageSize=300${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`);
+    for (const d of j?.documents || []) out.push(docOut(d));
+    page = j?.nextPageToken;
+  } while (page);
+  return out;
+}
+// 寫入；mask 只更新指定欄位；updateTime 為樂觀鎖（文件在這段期間被網頁改過就放棄，回傳 false）
+async function setDoc(env, path, data, { mask, updateTime } = {}) {
+  const q = new URLSearchParams();
+  for (const m of mask || []) q.append('updateMask.fieldPaths', m);
+  if (updateTime) q.set('currentDocument.updateTime', updateTime);
+  try {
+    await fsReq(env, `${path}?${q}`, { method: 'PATCH', body: JSON.stringify({ fields: encFields(data) }) });
+    return true;
+  } catch (e) {
+    if (e.status === 'FAILED_PRECONDITION') return false;
+    throw e;
+  }
+}
+const delDoc = (env, path) => fsReq(env, path, { method: 'DELETE' });
+async function linksOf(env, lineUserId) {
+  const j = await fsReq(env, `${fsBase(env)}:runQuery`, {
+    method: 'POST',
+    body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: 'lineLinks' }],
+      where: { fieldFilter: { field: { fieldPath: 'lineUserId' }, op: 'EQUAL', value: { stringValue: lineUserId } } },
+    } }),
+  });
+  return (j || []).filter(x => x.document).map(x => docOut(x.document));
+}
+
+/* ================= LINE ================= */
+async function lineApi(env, path, body) {
+  const r = await fetch(`${LINE_API}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`LINE ${r.status}: ${await r.text()}`);
+}
+const textMsg = t => ({ type: 'text', text: t.length > 4900 ? t.slice(0, 4890) + '\n…（訊息過長已截斷）' : t });
+const reply = (env, token, text) => lineApi(env, '/message/reply', { replyToken: token, messages: [textMsg(text)] });
+const push = (env, to, text) => lineApi(env, '/message/push', { to, messages: [textMsg(text)] });
+
+export async function verifySignature(secret, body, sig) {
+  if (!sig) return false;
+  const key = await crypto.subtle.importKey('raw', te.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const want = b64(await crypto.subtle.sign('HMAC', key, te.encode(body)));
+  if (want.length !== sig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
+  return diff === 0;
+}
+
+/* ================= Webhook ================= */
+const HELP = `可用指令：
+・傳送網站上的 6 碼「綁定碼」→ 綁定帳號
+・狀態 → 查看監控中的通知、掛單與帳戶
+・解除綁定 → 停止 LINE 通知
+・說明 → 顯示這段文字`;
+
+async function handleWebhook(req, env) {
+  const body = await req.text();
+  if (!(await verifySignature(env.LINE_CHANNEL_SECRET, body, req.headers.get('x-line-signature')))) {
+    return new Response('bad signature', { status: 401 });
+  }
+  const { events = [] } = JSON.parse(body || '{}');
+  for (const ev of events) {
+    try { await handleEvent(env, ev); } catch (e) { console.error('event error', e.stack || e); }
+  }
+  return new Response('OK');
+}
+
+async function handleEvent(env, ev) {
+  const lineUserId = ev.source?.userId;
+  if (!lineUserId) return;
+  const site = env.SITE_URL || '';
+  if (ev.type === 'unfollow') {
+    for (const l of await linksOf(env, lineUserId)) await delDoc(env, `lineLinks/${l.id}`);
+    return;
+  }
+  if (ev.type === 'follow') {
+    const linked = (await linksOf(env, lineUserId)).length > 0;
+    return reply(env, ev.replyToken, linked
+      ? `歡迎回來！你的帳號已經綁定，價格通知與模擬交易成交會傳到這裡。\n\n${HELP}`
+      : `歡迎！要接收價格通知與模擬交易成交通知，請：\n1. 打開網站並登入 ${site}\n2. 在「價格通知」區按「綁定 LINE」\n3. 把畫面上的 6 碼綁定碼傳給我\n\n${HELP}`);
+  }
+  if (ev.type !== 'message' || ev.message?.type !== 'text') return;
+
+  const raw = ev.message.text.trim();
+  const code = raw.toUpperCase().replace(/^綁定\s*/, '').replace(/[\s-]/g, '');
+  if (CODE_RE.test(code)) return reply(env, ev.replyToken, await bindCode(env, code, lineUserId));
+  if (/^(解除綁定|取消綁定|unlink)$/i.test(raw)) {
+    const ls = await linksOf(env, lineUserId);
+    for (const l of ls) await delDoc(env, `lineLinks/${l.id}`);
+    return reply(env, ev.replyToken, ls.length ? '已解除綁定，之後不會再收到通知。想恢復時，到網站重新按「綁定 LINE」即可。' : '目前沒有綁定任何帳號。');
+  }
+  if (/^(狀態|查詢|通知|帳戶|status)$/i.test(raw)) return reply(env, ev.replyToken, await statusText(env, lineUserId));
+  const linked = (await linksOf(env, lineUserId)).length > 0;
+  return reply(env, ev.replyToken, linked ? HELP : `你還沒綁定帳號。請到網站登入後按「綁定 LINE」，再把 6 碼綁定碼傳給我。\n${site}`);
+}
+
+async function bindCode(env, code, lineUserId) {
+  const c = await getDoc(env, `linkCodes/${code}`);
+  if (!c || !c.data.uid || !(c.data.exp > Date.now())) return '綁定碼無效或已過期（10 分鐘內有效），請到網站重新產生一組。';
+  const uid = c.data.uid;
+  // 一個 LINE 帳號只對應一個網站帳號
+  for (const l of await linksOf(env, lineUserId)) if (l.id !== uid) await delDoc(env, `lineLinks/${l.id}`);
+  await setDoc(env, `lineLinks/${uid}`, { lineUserId, linkedAt: Date.now(), sent: {} });
+  await delDoc(env, `linkCodes/${code}`);
+  const u = await getDoc(env, `users/${uid}`);
+  const nA = (u?.data.alerts || []).filter(a => a.active).length, nO = (u?.data.paper?.orders || []).length;
+  return `✅ 綁定成功！\n之後價格通知觸發、模擬交易掛單成交時，就算網頁沒開也會傳 LINE 給你（約 1 分鐘內）。\n目前監控中：${nA} 個價格通知、${nO} 筆掛單。\n\n${HELP}`;
+}
+
+async function statusText(env, lineUserId) {
+  const [l] = await linksOf(env, lineUserId);
+  if (!l) return `你還沒綁定帳號。請到網站登入後按「綁定 LINE」，再把 6 碼綁定碼傳給我。\n${env.SITE_URL || ''}`;
+  const u = await getDoc(env, `users/${l.id}`);
+  if (!u) return '找不到帳號資料，請先在網站登入一次。';
+  const d = u.data, book = new PriceBook(Date.now(), true);
+  const alerts = (d.alerts || []).filter(a => a.active), p = d.paper, orders = p?.orders || [];
+  const syms = new Set([...alerts.map(a => a.sym), ...orders.map(o => o.sym), ...Object.keys(p?.positions || {})]);
+  const ctx = { cur: d.cur || 'TWD', src: d.src || {}, twd: await book.twd() };
+  const px = await book.prices([...syms], ctx.src, d.fhKey);
+  const out = [];
+  out.push(`🔔 監控中的價格通知（${alerts.length}）`);
+  for (const a of alerts) out.push(`・${a.sym} ${alertText(a, ctx)}｜現價 ${fmtP(px[a.sym]?.price, a.sym, ctx)}`);
+  if (p) {
+    out.push('', `📋 委託中的掛單（${orders.length}）`);
+    for (const o of orders) out.push(`・${orderText(o, ctx)}｜現價 ${fmtP(px[o.sym]?.price, o.sym, ctx)}`);
+    let mv = 0, ok = true;
+    for (const [sym, pos] of Object.entries(p.positions || {})) {
+      const x = px[sym]?.price; if (x == null) { ok = false; continue; }
+      mv += pos.qty * x * usdFx(sym, ctx);
+    }
+    const eq = p.cash + mv, f = rateOf(ctx);
+    out.push('', '💰 模擬帳戶', `總資產 ${money(eq, f)} ${acctCur(ctx)}${ok ? '' : '（部分報價缺漏）'}`,
+      `損益 ${money(eq - p.initial, f)}（${pct((eq / p.initial - 1) * 100)}）`, `現金 ${money(p.cash, f)} ${acctCur(ctx)}`);
+  }
+  return out.join('\n');
+}
+
+/* ================= 報價（同一輪排程內各使用者共用） ================= */
+const srcType = (src, sym) => src[sym]?.type || 'binance';
+export class PriceBook {
+  constructor(now, allTW = false) { this.now = now; this.cache = {}; this.allTW = allTW; this._twd = null; this._us = null; }
+  async twd() {
+    return (this._twd ||= getJSON('https://open.er-api.com/v6/latest/USD').then(j => j.rates.TWD).catch(() => 32));
+  }
+  // 美股是否在正規交易時段：有 Finnhub 金鑰就問 Finnhub（含休市日），否則依美東時間判斷
+  async usOpen(fhKey) {
+    if (this._us == null) {
+      this._us = (async () => {
+        if (fhKey) {
+          try {
+            const s = await getJSON(`${FH}/stock/market-status?exchange=US&token=${encodeURIComponent(fhKey)}`);
+            return !!s.isOpen && (s.session === 'regular' || s.session == null);
+          } catch { /* 改用時間判斷 */ }
+        }
+        return usHours(this.now);
+      })();
+    }
+    return this._us;
+  }
+  // 回傳 { sym: { price, change } }，抓不到的商品不會出現
+  async prices(syms, src, fhKey) {
+    const need = syms.filter(s => !(s in this.cache));
+    const by = t => need.filter(s => srcType(src, s) === t);
+    await Promise.allSettled([this.binance(by('binance')), this.gecko(by('gecko'), src), this.us(by('stock'), fhKey), this.tw(by('tw'))]);
+    for (const s of need) if (!(s in this.cache)) this.cache[s] = null;
+    return Object.fromEntries(syms.filter(s => this.cache[s]).map(s => [s, this.cache[s]]));
+  }
+  async binance(syms) {
+    if (!syms.length) return;
+    const q = list => `/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(list.map(s => s + 'USDT')))}`;
+    const get = async path => {
+      let err;
+      for (const b of BINANCE) { try { return await getJSON(b + path); } catch (e) { err = e; } }
+      throw err;
+    };
+    let data;
+    try { data = await get(q(syms)); }
+    catch { data = (await Promise.allSettled(syms.map(s => get(q([s]))))).flatMap(r => (r.status === 'fulfilled' ? r.value : [])); }
+    for (const d of data) this.cache[d.symbol.slice(0, -4)] = { price: +d.lastPrice, change: +d.priceChangePercent };
+  }
+  async gecko(syms, src) {
+    if (!syms.length) return;
+    const ids = [...new Set(syms.map(s => src[s].id))].join(',');
+    const j = await getJSON(`${GECKO}/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd&include_24hr_change=true`);
+    for (const s of syms) { const d = j[src[s].id]; if (d?.usd != null) this.cache[s] = { price: d.usd, change: d.usd_24h_change ?? 0 }; }
+  }
+  async us(syms, fhKey) {
+    if (!syms.length || !fhKey) return; // 美股需要使用者自己的 Finnhub 金鑰
+    await Promise.allSettled(syms.map(async s => {
+      const q = await getJSON(`${FH}/quote?symbol=${encodeURIComponent(s)}&token=${encodeURIComponent(fhKey)}`);
+      if (q.c > 0) this.cache[s] = { price: q.c, change: q.dp ?? (q.pc ? (q.c / q.pc - 1) * 100 : 0) };
+    }));
+  }
+  async tw(syms) {
+    // 台股是日線收盤價，一天只變一次；每 30 分鐘查一次就夠了，避免用光 FinMind 免費額度
+    if (!syms.length || (!this.allTW && new Date(this.now).getUTCMinutes() % 30 !== 0)) return;
+    const start = new Date(this.now - 14 * 86_400_000).toISOString().slice(0, 10);
+    await Promise.allSettled(syms.map(async s => {
+      const j = await getJSON(`${FINMIND}?${new URLSearchParams({ dataset: 'TaiwanStockPrice', data_id: s, start_date: start })}`);
+      const rows = (j.data || []).filter(r => r.close > 0);
+      const last = rows.at(-1), prev = rows.at(-2);
+      if (last) this.cache[s] = { price: last.close, change: prev ? (last.close / prev.close - 1) * 100 : 0 };
+    }));
+  }
+}
+export function usHours(now) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+    .formatToParts(new Date(now)).map(p => [p.type, p.value]));
+  if (parts.weekday === 'Sat' || parts.weekday === 'Sun') return false;
+  const m = +parts.hour * 60 + +parts.minute;
+  return m >= 570 && m < 960;
+}
+
+/* ================= 與網頁相同的規則（格式、通知、模擬交易） ================= */
+const isTWs = (ctx, s) => srcType(ctx.src, s) === 'tw';
+const isEquity = (ctx, s) => ['tw', 'stock'].includes(srcType(ctx.src, s));
+const rateOf = ctx => (ctx.cur === 'TWD' ? ctx.twd : 1);
+const fx = (sym, ctx) => (isTWs(ctx, sym) ? (ctx.cur === 'TWD' ? 1 : 1 / ctx.twd) : rateOf(ctx));
+const usdFx = (sym, ctx) => (isTWs(ctx, sym) ? 1 / ctx.twd : 1);
+const pairLabel = (sym, ctx) => (ctx.cur === 'TWD' ? 'TWD' : isEquity(ctx, sym) ? 'USD' : 'USDT');
+const acctCur = ctx => (ctx.cur === 'TWD' ? 'TWD' : 'USD');
+function fmtP(p, sym, ctx) {
+  if (p == null || !isFinite(p)) return '—';
+  p *= fx(sym, ctx);
+  const d = p >= 100 ? 2 : p >= 1 ? 4 : p >= 0.01 ? 5 : 8;
+  return p.toLocaleString('en-US', { minimumFractionDigits: Math.min(d, 2), maximumFractionDigits: d });
+}
+const money = (v, f = 1) => (v == null || !isFinite(v) ? '—' : (v * f).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+const pct = v => (v == null || !isFinite(v) ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%');
+const sideText = s => (s === 'buy' ? '買進' : '賣出');
+
+function alertText(a, ctx) {
+  if (a.dir === 'change') return `24h 漲跌幅超過 ±${a.val}%`;
+  return `價格${a.dir === 'above' ? '漲到 ≥' : '跌到 ≤'} ${fmtP(a.val, a.sym, ctx)} ${pairLabel(a.sym, ctx)}`;
+}
+export function alertHit(a, t) {
+  if (!t) return false;
+  if (a.dir === 'above') return t.price >= a.val;
+  if (a.dir === 'below') return t.price <= a.val;
+  return Math.abs(t.change) >= a.val;
+}
+export const orderHit = (o, px) => (o.type === 'limit' ? (o.side === 'buy' ? px <= o.price : px >= o.price) : (o.side === 'buy' ? px >= o.price : px <= o.price));
+const orderText = (o, ctx) => `${o.type === 'limit' ? '限價' : '停損 / 觸價'}${sideText(o.side)} ${o.sym} ${o.qty} @ ${fmtP(o.price, o.sym, ctx)}`;
+function feeRate(p, ctx, sym, side) {
+  const f = p.fees || { crypto: 0.1, us: 0, twBuy: 0.1425, twSell: 0.4425 };
+  return (isTWs(ctx, sym) ? (side === 'buy' ? f.twBuy : f.twSell) : isEquity(ctx, sym) ? f.us : f.crypto) / 100;
+}
+function fill(p, ctx, sym, side, qty, price, type, now) {
+  const uf = usdFx(sym, ctx), notional = qty * price * uf, fee = notional * feeRate(p, ctx, sym, side);
+  p.positions ||= {}; p.trades ||= [];
+  const pos = p.positions[sym] || { qty: 0, cost: 0 };
+  let realized = null;
+  if (side === 'buy') {
+    if (notional + fee > p.cash + 1e-6) throw new Error(`現金不足：需要 ${money(notional + fee, rateOf(ctx))} ${acctCur(ctx)}，可用 ${money(p.cash, rateOf(ctx))} ${acctCur(ctx)}`);
+    p.cash -= notional + fee;
+    pos.cost = (pos.cost * pos.qty + price * qty + fee / uf) / (pos.qty + qty);
+    pos.qty += qty;
+    p.positions[sym] = pos;
+  } else {
+    if (qty > pos.qty + 1e-9) throw new Error(`持有數量不足：目前持有 ${pos.qty}`);
+    p.cash += notional - fee;
+    realized = (price - pos.cost) * qty * uf - fee;
+    p.realized = (p.realized || 0) + realized;
+    pos.qty -= qty;
+    if (pos.qty <= 1e-9) delete p.positions[sym]; else p.positions[sym] = pos;
+  }
+  p.trades.unshift({ id: now.toString(36) + Math.random().toString(36).slice(2, 5), t: now, sym, side, qty, price, fee, realized, type, by: 'line-bot' });
+  if (p.trades.length > 2000) p.trades.length = 2000;
+}
+
+/* ================= 每分鐘排程 ================= */
+export async function runCheck(env, now = Date.now()) {
+  const links = await listDocs(env, 'lineLinks');
+  if (!links.length) return { users: 0 };
+  // 清掉過期的綁定碼（每小時一次）
+  if (new Date(now).getUTCMinutes() === 0) {
+    try { for (const c of await listDocs(env, 'linkCodes')) if (!(c.data.exp > now)) await delDoc(env, `linkCodes/${c.id}`); } catch { /* 下次再清 */ }
+  }
+  const book = new PriceBook(now);
+  const twd = await book.twd();
+  let pushed = 0;
+  for (const link of links) {
+    try { if (await checkUser(env, link, book, twd, now)) pushed++; }
+    catch (e) { console.error('user', link.id, e.stack || e); }
+  }
+  return { users: links.length, pushed };
+}
+
+export async function checkUser(env, link, book, twd, now) {
+  const u = await getDoc(env, `users/${link.id}`);
+  if (!u) return false;
+  const d = u.data, ctx = { cur: d.cur || 'TWD', src: d.src || {}, twd };
+  const alerts = Array.isArray(d.alerts) ? d.alerts : [];
+  const p = d.paper && typeof d.paper === 'object' ? d.paper : null;
+  if (p) p.orders ||= [];
+  const syms = [...new Set([...alerts.filter(a => a.active).map(a => a.sym), ...(p?.orders || []).map(o => o.sym)])];
+  const px = syms.length ? await book.prices(syms, ctx.src, d.fhKey) : {};
+  let changed = false;
+  const extra = [];
+
+  // 1. 價格通知
+  for (const a of alerts) {
+    const t = px[a.sym];
+    if (!a.active || !alertHit(a, t)) continue;
+    a.active = false; a.firedAt = now; a.firedPrice = t.price; a.firedChange = t.change; changed = true;
+  }
+  // 2. 模擬交易掛單（規則與網頁相同）
+  if (p) {
+    for (const o of [...p.orders]) {
+      const t = px[o.sym];
+      if (!t || !orderHit(o, t.price)) continue;
+      if (srcType(ctx.src, o.sym) === 'stock' && !(await book.usOpen(d.fhKey))) continue;
+      p.orders = p.orders.filter(x => x !== o); changed = true;
+      try {
+        const fillPx = o.type === 'limit' ? (o.side === 'buy' ? Math.min(t.price, o.price) : Math.max(t.price, o.price)) : t.price;
+        fill(p, ctx, o.sym, o.side, o.qty, fillPx, o.type, now);
+      } catch (e) { extra.push(`⚠️ 掛單已取消\n${orderText(o, ctx)}\n原因：${e.message}`); }
+    }
+  }
+  // 寫回 Firestore；網頁剛好同時修改時就放棄這一輪，下一分鐘重試，避免覆蓋使用者的操作
+  if (changed) {
+    const data = { alerts, device: 'line-bot' }, mask = ['alerts', 'device'];
+    if (p) { data.paper = p; mask.push('paper'); }
+    if (!(await setDoc(env, `users/${link.id}`, data, { mask, updateTime: u.updateTime }))) return false;
+  }
+
+  // 3. 整理要推播的訊息：近 15 分鐘內觸發 / 成交、而且還沒推播過的（含網頁端觸發的）
+  const sent = { ...(link.data.sent || {}) }, msgs = [];
+  for (const a of alerts) {
+    if (a.active || !a.firedAt || now - a.firedAt > RECENT) continue;
+    const key = `a:${a.id}:${a.firedAt}`;
+    if (sent[key]) continue;
+    sent[key] = now;
+    const ch = a.firedChange != null ? `（${isEquity(ctx, a.sym) ? '當日' : '24h'} ${pct(a.firedChange)}）` : '';
+    msgs.push(`🔔 ${a.sym} 價格通知\n${alertText(a, ctx)} 已觸發\n觸發價 ${fmtP(a.firedPrice, a.sym, ctx)} ${pairLabel(a.sym, ctx)}${ch}`);
+  }
+  for (const t of p?.trades || []) {
+    if (now - t.t > RECENT) break; // 成交紀錄新的在前
+    if (t.type === 'market' || sent[`t:${t.id}`]) continue;
+    sent[`t:${t.id}`] = now;
+    msgs.push(`✅ 模擬交易成交\n${t.type === 'limit' ? '限價' : '停損 / 觸價'}${sideText(t.side)} ${t.sym} ${t.qty}\n成交價 ${fmtP(t.price, t.sym, ctx)} ${pairLabel(t.sym, ctx)}` +
+      (t.realized != null ? `\n實現損益 ${money(t.realized, rateOf(ctx))} ${acctCur(ctx)}` : ''));
+  }
+  msgs.push(...extra);
+  if (!msgs.length) return false;
+
+  await push(env, link.data.lineUserId, msgs.join('\n\n') + (env.SITE_URL ? `\n\n${env.SITE_URL}` : ''));
+  for (const [k, t] of Object.entries(sent)) if (now - t > SENT_KEEP) delete sent[k];
+  await setDoc(env, `lineLinks/${link.id}`, { sent }, { mask: ['sent'] });
+  return true;
+}

@@ -172,13 +172,30 @@
         <button type="submit">新增通知</button>
       </form>
     </div>
+    <div id="line-box">
+      <div class="line-row">
+        <span class="line-logo">LINE</span>
+        <span id="line-status" class="muted">登入後可綁定 LINE，網頁沒開也能收到通知</span>
+        <span class="line-act">
+          <button type="button" id="line-bind" class="line-btn">綁定 LINE</button>
+          <button type="button" id="line-unbind" class="link" hidden>解除綁定</button>
+        </span>
+      </div>
+      <div id="line-code-box" hidden>
+        <ol>
+          <li><a id="line-add" target="_blank" rel="noopener">加入 LINE 官方帳號好友</a><span id="line-id" class="muted"></span></li>
+          <li>把這組綁定碼傳給官方帳號：<b id="line-code" class="line-code"></b> <button type="button" id="line-copy" class="mini">複製</button></li>
+        </ol>
+        <p class="muted" id="line-exp"></p>
+      </div>
+    </div>
     <div class="tbl">
     <table id="alert-table">
       <thead><tr><th>商品</th><th>條件</th><th>現價 / 漲跌</th><th>狀態</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
     </div>
-    <p class="note">通知會以瀏覽器桌面通知 + 提示音 + 頁面提示跳出，觸發後自動暫停（可按「重新啟用」）。<b>網頁需要保持開啟</b>（可放在背景分頁）才能收到通知。</p>
+    <p class="note">通知會以瀏覽器桌面通知 + 提示音 + 頁面提示跳出，觸發後自動暫停（可按「重新啟用」）。<b>網頁需要保持開啟</b>（可放在背景分頁）才能收到通知；<b>綁定 LINE</b> 後，網頁關著也會約 1 分鐘內傳 LINE 給你，模擬交易的限價 / 停損單也會在雲端繼續成交。</p>
   </section>
 </main>
 
@@ -258,6 +275,7 @@
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="firebase-config.js"></script>
+<script src="line-config.js"></script>
 <script src="app.js"></script>
 <script type="module" src="auth.js"></script>
 </body>

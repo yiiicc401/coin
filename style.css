@@ -207,3 +207,16 @@ button.mini.sell { color: var(--down); border-color: rgba(246,70,93,.5); }
   .price-line .quick { margin-left: 0; width: 100%; display: flex; gap: 8px; margin-top: 6px; }
   .price-line .quick button { flex: 1; margin: 0; padding: 8px; font-size: 14px; }
 }
+
+/* LINE 綁定 */
+#line-box { border: 1px solid var(--line, #2a3242); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; background: rgba(6, 199, 85, .06); }
+.line-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.line-logo { background: #06c755; color: #fff; font-weight: 800; font-size: 12px; padding: 3px 7px; border-radius: 6px; letter-spacing: .5px; }
+#line-status { flex: 1; min-width: 180px; font-size: 13px; }
+.line-act { display: flex; gap: 8px; align-items: center; }
+button.line-btn { background: #06c755; border-color: #06c755; color: #fff; font-weight: 600; }
+button.line-btn:hover { filter: brightness(1.08); }
+#line-code-box ol { margin: 10px 0 4px; padding-left: 20px; line-height: 2; font-size: 14px; }
+#line-code-box a { color: #06c755; font-weight: 600; }
+#line-code-box p { margin: 0; font-size: 12px; }
+.line-code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 20px; letter-spacing: 3px; background: #0b0f17; padding: 2px 10px; border-radius: 6px; border: 1px dashed #06c755; }

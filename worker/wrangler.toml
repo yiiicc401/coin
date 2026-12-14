@@ -1,0 +1,13 @@
+name = "coin-line-bot"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# 每分鐘檢查一次價格通知與模擬交易掛單
+[triggers]
+crons = ["* * * * *"]
+
+# 以下三個是機密，不寫在這裡，由 GitHub Actions 從 repo secrets 設定：
+#   LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN、FIREBASE_SERVICE_ACCOUNT
+
+[vars]
+SITE_URL = "https://yiiicc401.github.io/coin/"
