@@ -1,13 +1,14 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
+<!-- 版本號：修改 app.js / auth.js / style.css 等檔案時一起改，讓瀏覽器重新下載，不會新舊版混用 -->
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#0e1117" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="style.css?v=20261215a" />
 </head>
 <body>
 <header>
@@ -289,9 +290,9 @@
 </div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js"></script>
-<script src="line-config.js"></script>
-<script src="app.js"></script>
-<script type="module" src="auth.js"></script>
+<script src="firebase-config.js?v=20261215a"></script>
+<script src="line-config.js?v=20261215a"></script>
+<script src="app.js?v=20261215a"></script>
+<script type="module" src="auth.js?v=20261215a"></script>
 </body>
 </html>
