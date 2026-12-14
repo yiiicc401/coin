@@ -17,6 +17,9 @@ const ALIAS = {
 // 美股：Twelve Data（需免費 API 金鑰，免費方案每分鐘 8 次、每天 800 次）
 const TD = 'https://api.twelvedata.com';
 const TD_PER_MIN = 8;
+// 美股即時報價：Finnhub（需免費 API 金鑰，WebSocket 即時成交 + 每分鐘 60 次 REST）
+const FH = 'https://finnhub.io/api/v1';
+const FH_WS = 'wss://ws.finnhub.io?token=';
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -31,7 +34,7 @@ const VISIBLE_BARS = 120;
 const FORECAST_BARS = 30;
 
 // 登入後會同步到雲端的資料
-const SYNC_KEYS = ['watch', 'holdings', 'alerts', 'src', 'cur', 'tdKey', 'manualRate', 'history'];
+const SYNC_KEYS = ['watch', 'paper', 'alerts', 'src', 'cur', 'tdKey', 'fhKey', 'manualRate'];
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { localStorage.setItem(k, JSON.stringify(v)); if (SYNC_KEYS.includes(k)) cloudDirty(); },
@@ -39,7 +42,7 @@ const store = {
 
 const state = {
   watch: store.get('watch', DEFAULT_WATCH),
-  holdings: store.get('holdings', {}), // { BTC: { qty, cost } }
+  paper: store.get('paper', null),     // 模擬交易帳戶（見下方「模擬交易」）
   selected: null,
   tf: '1h',
   tickers: {},      // sym -> { price, change }
@@ -50,9 +53,11 @@ const state = {
   rateTime: store.get('twdRateTime', 0),
   manualRate: store.get('manualRate', null),
   alerts: store.get('alerts', []),        // { id, sym, dir: above|below|change, val, active, firedAt, firedPrice }
-  history: store.get('history', {}),      // 每日總資產（美元）：{ '2026-12-14': { v: 市值, c: 成本 } }
   src: store.get('src', {}),              // sym -> { type: 'gecko', id } 或 { type: 'stock' }（沒有就是 Binance）
-  tdKey: store.get('tdKey', ''),          // Twelve Data API 金鑰
+  tdKey: store.get('tdKey', ''),          // Twelve Data API 金鑰（美股 K 線）
+  fhKey: store.get('fhKey', ''),          // Finnhub API 金鑰（美股即時報價）
+  prevClose: {},                          // 美股前一日收盤價，用來算即時漲跌幅
+  usStatus: null,                         // Finnhub 美股市場狀態 { isOpen, session, t }
   binanceSet: null,                       // Binance 上所有 xxx/USDT 交易對
   restBase: null,
   ws: null, wsIdx: 0, wsRetry: 0,
@@ -164,8 +169,10 @@ async function olderKlines(sym, interval, firstT) {
 
 function setTicker(sym, price, change) {
   state.tickers[sym] = { price, change };
-  checkAlerts(sym);
+  onPrice(sym);
 }
+// 價格變動時：檢查價格通知與模擬交易的掛單
+function onPrice(sym) { checkAlerts(sym); checkOrders(sym); }
 async function binanceTickers(syms) {
   if (!syms.length) return;
   const q = list => `/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(list.map(s => s + QUOTE)))}`;
@@ -307,6 +314,11 @@ async function stockCandles(sym, interval, limit) {
 }
 async function stockTickers(syms) {
   if (!syms.length) return;
+  if (state.fhKey) { // 優先用 Finnhub 即時報價，失敗或沒有的再用 Twelve Data
+    try { await fhQuotes(syms); } catch (e) { if (!state.tdKey) throw e; }
+    syms = syms.filter(s => !state.tickers[s]);
+    if (!syms.length || !state.tdKey) return;
+  }
   for (let i = 0; i < syms.length; i += TD_PER_MIN) { // 一次報價每檔算 1 點額度
     const part = syms.slice(i, i + TD_PER_MIN);
     let j = await td(`/quote?symbol=${encodeURIComponent(part.join(','))}`, part.length);
@@ -335,14 +347,79 @@ function usMarketOpen() {
   const m = +parts.hour * 60 + +parts.minute;
   return m >= 570 && m < 960; // 9:30–16:00（美東時間）
 }
-function askKey(reason) {
-  const msg = (reason ? reason + '\n\n' : '') +
-    '美股資料使用 Twelve Data，需要一組免費的 API 金鑰：\n1. 到 twelvedata.com 免費註冊\n2. 在 Dashboard → API Keys 複製金鑰\n3. 貼到下方（只存在你的瀏覽器）';
-  const v = prompt(msg, state.tdKey);
-  if (v === null) return false;
-  state.tdKey = v.trim(); store.set('tdKey', state.tdKey);
-  return !!state.tdKey;
+/* ---------- 美股即時（Finnhub） ---------- */
+async function fh(path) {
+  const r = await fetch(`${FH}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(state.fhKey)}`);
+  if (r.status === 401) throw new Error('Finnhub 金鑰無效，請按右上角「美股金鑰」重新設定');
+  if (r.status === 403) throw new Error('此資料不在 Finnhub 免費方案內');
+  if (r.status === 429) throw new Error('Finnhub 請求太頻繁，請稍後再試');
+  if (!r.ok) throw new Error(`Finnhub HTTP ${r.status}`);
+  return r.json();
 }
+async function fhQuotes(syms) {
+  const res = await Promise.allSettled(syms.map(async s => {
+    const q = await fh(`/quote?symbol=${encodeURIComponent(s)}`);
+    if (!(q && q.c > 0)) return;
+    if (q.pc > 0) state.prevClose[s] = q.pc;
+    setTicker(s, q.c, q.dp ?? (q.pc ? (q.c / q.pc - 1) * 100 : 0));
+  }));
+  if (res.length && res.every(r => r.status === 'rejected')) throw res[0].reason;
+}
+async function fhStatus() {
+  if (!state.fhKey) return;
+  try { const j = await fh('/stock/market-status?exchange=US'); state.usStatus = { isOpen: !!j.isOpen, session: j.session || null, t: Date.now() }; }
+  catch { /* 沿用時間判斷 */ }
+}
+const usSessionLabel = () => {
+  const st = state.usStatus && Date.now() - state.usStatus.t < 15 * 60_000 ? state.usStatus.session : null;
+  return { 'pre-market': '盤前', regular: '盤中', 'post-market': '盤後' }[st] || (usMarketOpen() ? '盤中' : '休市');
+};
+// WebSocket：訂閱自選清單中的美股，收到成交就更新價格
+const fhws = { ws: null, subs: new Set(), retry: 0 };
+function connectFH() {
+  const want = state.watch.filter(isStock);
+  if (!state.fhKey || !want.length) {
+    if (fhws.ws) { fhws.ws.onclose = null; fhws.ws.close(); fhws.ws = null; }
+    return;
+  }
+  if (fhws.ws && fhws.ws.readyState <= 1) { if (fhws.ws.readyState === 1) syncFhSubs(); return; }
+  const ws = new WebSocket(FH_WS + encodeURIComponent(state.fhKey));
+  fhws.ws = ws; fhws.subs = new Set();
+  ws.onopen = () => { fhws.retry = 0; syncFhSubs(); if (isStock(state.selected)) renderDetailPrice(); };
+  ws.onmessage = ev => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.type !== 'trade' || !Array.isArray(m.data)) return;
+    const last = {}; for (const d of m.data) last[d.s] = d; // 同一批只取每檔最後一筆
+    for (const s in last) onStockTrade(s, last[s].p, last[s].t);
+  };
+  ws.onclose = () => {
+    if (fhws.ws !== ws) return;
+    fhws.ws = null;
+    setTimeout(connectFH, Math.min(60_000, 2000 * 2 ** fhws.retry++));
+  };
+}
+function syncFhSubs() {
+  const want = new Set(state.watch.filter(isStock)), ws = fhws.ws;
+  for (const s of want) if (!fhws.subs.has(s)) { ws.send(JSON.stringify({ type: 'subscribe', symbol: s })); fhws.subs.add(s); }
+  for (const s of fhws.subs) if (!want.has(s)) { ws.send(JSON.stringify({ type: 'unsubscribe', symbol: s })); fhws.subs.delete(s); }
+}
+const fhLive = () => fhws.ws && fhws.ws.readyState === 1;
+function onStockTrade(sym, p, t) {
+  if (!isStock(sym) || !(p > 0)) return;
+  const prev = state.tickers[sym]?.price, pc = state.prevClose[sym];
+  setTicker(sym, p, pc ? (p / pc - 1) * 100 : state.tickers[sym]?.change ?? 0);
+  updateWatchRow(sym, prev); scheduleAlertsRender(); scheduleHoldings();
+  if (sym === state.selected) { renderDetailPrice(); mergeTick(p, t || Date.now()); }
+}
+// 把一筆即時成交併入目前圖表的最後一根 K 棒（或開新的一根）
+function mergeTick(p, t) {
+  const c = state.candles, last = c.at(-1); if (!last || t < last.t) return;
+  const ms = TF_MS[effTf()];
+  if (t < last.t + ms) { last.c = p; last.h = Math.max(last.h, p); last.l = Math.min(last.l, p); }
+  else c.push({ t: last.t + Math.floor((t - last.t) / ms) * ms, o: last.c, h: Math.max(last.c, p), l: Math.min(last.c, p), c: p, v: 0 });
+  queueDraw();
+}
+
 
 /* ================= 技術指標 ================= */
 function sma(a, n) {
@@ -516,7 +593,7 @@ $('#watch-table').addEventListener('click', e => {
   if (del) {
     const s = del.dataset.del;
     state.watch = state.watch.filter(x => x !== s); store.set('watch', state.watch);
-    if (!state.holdings[s] && !state.alerts.some(a => a.sym === s)) { delete state.src[s]; store.set('src', state.src); }
+    if (!paperSyms().includes(s) && !state.alerts.some(a => a.sym === s)) { delete state.src[s]; store.set('src', state.src); }
     if (state.selected === s) state.selected = state.watch[0] || null;
     renderWatch(); loadDetail(); connectWS(); return;
   }
@@ -537,7 +614,7 @@ async function addSymbol(input, pick) {
     if (srcType(sym) !== (src?.type || 'binance') || (src?.id && src.id !== geckoId(sym))) { alert(`清單裡已經有代號 ${sym}（不同的商品），同代號只能加入一個。`); return null; }
     return sym;
   }
-  if (src?.type === 'stock' && !state.tdKey && !askKey(`${sym} 是美股。`)) return null;
+  if (src?.type === 'stock' && !state.tdKey && !state.fhKey) { openKeys(`${sym} 是美股，需要先設定免費的 API 金鑰，設定好後再加入一次。`); return null; }
   const old = state.src[sym];
   try {
     if (src) state.src[sym] = src; else delete state.src[sym];
@@ -722,7 +799,9 @@ function renderDetailPrice() {
   ch.className = cl(t?.change); ch.textContent = t ? `${isEquity(state.selected) ? '當日' : '24h'} ${pct(t.change)}` : '';
   $('#detail-src').textContent = isTW(state.selected) ? `${twName(state.selected)} · 資料來源：FinMind（日線，每個交易日收盤後更新）`
     : isGecko(state.selected) ? '資料來源：CoinGecko（約每分鐘更新）'
-    : isStock(state.selected) ? `資料來源：Twelve Data（${usMarketOpen() ? '開盤中，約每 5 分鐘更新' : '已收盤，顯示最近收盤價'}）` : '資料來源：Binance（即時）';
+    : isStock(state.selected) ? (fhLive() ? `美股${usSessionLabel()} · 資料來源：Finnhub（即時成交）`
+      : state.fhKey ? `美股${usSessionLabel()} · 資料來源：Finnhub（每 30 秒更新）`
+      : `美股${usSessionLabel()} · 資料來源：Twelve Data（約每 5 分鐘更新；設定 Finnhub 金鑰可即時）`) : '資料來源：Binance（即時）';
 }
 
 function adviceCard(title, a) {
@@ -884,59 +963,273 @@ async function loadOlder() {
 }
 $('#chart-reset').addEventListener('click', () => drawChart(true));
 
-/* ================= 持倉 ================= */
-function renderHoldings() {
-  const rows = Object.entries(state.holdings).map(([sym, h]) => {
-    const price = state.tickers[sym]?.price;
-    const val = price != null ? price * h.qty : null;
-    const costV = h.cost * h.qty;
-    return { sym, ...h, price, val, pl: val != null ? val - costV : null, plPct: val != null && costV ? (val / costV - 1) * 100 : null };
-  });
-  // 合計一律換算成目前顯示的幣別再加總
-  const total = rows.reduce((s, r) => s + (r.val || 0) * fx(r.sym), 0);
-  const totalCost = rows.reduce((s, r) => s + r.cost * r.qty * fx(r.sym), 0);
-  $('#hold-table tbody').innerHTML = rows.length ? rows.map(r => `<tr>
-      <td><b>${r.sym}</b>${isTW(r.sym) ? ` <span class="tw-name">${esc(twName(r.sym))}</span>` : ''} ${badge(state.longSignal[r.sym])}</td>
-      <td>${r.qty}</td><td>${fmt(r.cost, r.sym)}</td><td>${fmt(r.price, r.sym)}</td><td>${money(r.val, fx(r.sym))}</td>
-      <td class="${cl(r.pl)}">${money(r.pl, fx(r.sym))} <span class="muted">(${pct(r.plPct)})</span></td>
-      <td>${total ? ((r.val * fx(r.sym) / total) * 100).toFixed(1) + '%' : '—'}</td>
-      <td><button class="x" data-hdel="${r.sym}" title="刪除">✕</button></td></tr>`).join('')
-    : '<tr><td colspan="8" class="muted" style="text-align:center">尚未新增持倉，請在上方輸入代號、數量與平均成本</td></tr>';
-  const pl = total - totalCost;
-  if (rows.length && rows.every(r => r.price != null)) recordHistory(total / rate(), totalCost / rate());
-  renderHistory();
-  $('#tot-val').textContent = rows.length ? money(total) : '—';
-  $('#tot-pl').innerHTML = rows.length ? `<span class="${cl(pl)}">${money(pl)} (${pct(totalCost ? (total / totalCost - 1) * 100 : 0)})</span>` : '—';
+/* ================= 模擬交易 =================
+   虛擬資金以美元記帳；台股成交金額按當下匯率換算。價格一律用網站上的即時 / 最新報價成交。 */
+const PAPER_FEES = { crypto: 0.1, us: 0, twBuy: 0.1425, twSell: 0.4425 }; // 百分比；台股賣出含 0.3% 證交稅
+const newPaper = (initial = 100000) => ({ initial, cash: initial, positions: {}, orders: [], trades: [], hist: {}, realized: 0, fees: { ...PAPER_FEES }, created: Date.now() });
+const usdFx = sym => (isTW(sym) ? 1 / state.twd : 1);   // 原始幣別 → 美元
+const P = () => state.paper;
+function ensurePaper() {
+  if (state.paper) return;
+  // 舊版「我的持倉」轉成模擬帳戶的初始部位：初始資金 = 10 萬美元 + 舊持倉成本
+  const p = newPaper(), old = store.get('holdings', {});
+  for (const [sym, h] of Object.entries(old)) {
+    if (!(h.qty > 0)) continue;
+    p.positions[sym] = { qty: h.qty, cost: h.cost };
+    p.initial += h.qty * h.cost * usdFx(sym);
+  }
+  state.paper = p; savePaper();
 }
-$('#hold-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  const qty = parseFloat($('#hold-qty').value), cost = parseFloat($('#hold-cost').value);
-  if (!(qty > 0) || !(cost >= 0)) { alert('請輸入正確的數量與成本'); return; }
-  const sym = await addSymbol($('#hold-sym').value); if (!sym) return;
-  state.holdings[sym] = { qty, cost: cost / fx(sym) }; store.set('holdings', state.holdings);
-  e.target.reset(); renderHoldings();
-});
-$('#hold-table').addEventListener('click', e => {
-  const b = e.target.closest('[data-hdel]'); if (!b) return;
-  delete state.holdings[b.dataset.hdel]; store.set('holdings', state.holdings); renderHoldings();
+const savePaper = () => store.set('paper', state.paper);
+const paperSyms = () => [...Object.keys(P()?.positions || {}), ...(P()?.orders || []).map(o => o.sym)];
+const feeRate = (sym, side) => (isTW(sym) ? (side === 'buy' ? P().fees.twBuy : P().fees.twSell) : isEquity(sym) ? P().fees.us : P().fees.crypto) / 100;
+const qtyStep = sym => (isEquity(sym) ? 1 : 1e-6);  // 股票以「股」為單位，加密貨幣到小數 6 位
+const roundQty = (sym, q) => (isEquity(sym) ? Math.floor(q + 1e-9) : Math.floor(q * 1e6 + 1e-6) / 1e6);
+const sideText = side => (side === 'buy' ? '買進' : '賣出');
+// 美股正規交易時段外不成交（價格不會變動、模擬券商也不收市價單）
+function tradable(sym) {
+  if (!isStock(sym)) return true;
+  const st = state.usStatus && Date.now() - state.usStatus.t < 15 * 60_000 ? state.usStatus : null;
+  return st ? st.isOpen && (st.session === 'regular' || st.session == null) : usMarketOpen();
+}
+// 成交：price 為原始幣別價格
+function fill(sym, side, qty, price, type = 'market') {
+  const p = P(), uf = usdFx(sym), notional = qty * price * uf, fee = notional * feeRate(sym, side);
+  const pos = p.positions[sym] || { qty: 0, cost: 0 };
+  let realized = null;
+  if (side === 'buy') {
+    if (notional + fee > p.cash + 1e-6) throw new Error(`現金不足：需要 ${money(notional + fee, rate())}，可用 ${money(p.cash, rate())}`);
+    p.cash -= notional + fee;
+    pos.cost = (pos.cost * pos.qty + price * qty + fee / uf) / (pos.qty + qty); // 成本含手續費
+    pos.qty += qty;
+    p.positions[sym] = pos;
+  } else {
+    if (qty > pos.qty + 1e-9) throw new Error(`持有數量不足：目前持有 ${pos.qty}`);
+    p.cash += notional - fee;
+    realized = (price - pos.cost) * qty * uf - fee;
+    p.realized += realized;
+    pos.qty -= qty;
+    if (pos.qty <= 1e-9) delete p.positions[sym]; else p.positions[sym] = pos;
+  }
+  p.trades.unshift({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), t: Date.now(), sym, side, qty, price, fee, realized, type });
+  if (p.trades.length > 2000) p.trades.length = 2000;
+  savePaper();
+  return { notional, fee, realized };
+}
+// 下單：市價單立即成交；限價單 / 停損單掛著，價格到了才成交
+function placeOrder({ sym, side, type, qty, price }) {
+  const t = state.tickers[sym];
+  if (!t || !(t.price > 0)) throw new Error(`目前沒有 ${sym} 的報價，請稍後再試`);
+  qty = roundQty(sym, qty);
+  if (!(qty > 0)) throw new Error(isEquity(sym) ? '數量至少 1 股' : '請輸入數量');
+  const pos = P().positions[sym]?.qty || 0;
+  const pendingSell = P().orders.filter(o => o.sym === sym && o.side === 'sell').reduce((a, o) => a + o.qty, 0);
+  if (side === 'sell' && qty > pos - pendingSell + 1e-9) throw new Error(`可賣數量不足：持有 ${pos}${pendingSell ? `，其中 ${pendingSell} 已掛單` : ''}`);
+  if (type === 'market') {
+    if (!tradable(sym)) throw new Error('美股目前不在正規交易時段（美東 9:30–16:00），市價單無法成交；可改掛限價單，開盤後依價格成交');
+    const r = fill(sym, side, qty, t.price, 'market');
+    return `${sideText(side)} ${sym} ${qty} @ ${fmt(t.price, sym)}，成交金額 ${money(r.notional, rate())}${r.fee ? `、手續費 ${money(r.fee, rate())}` : ''}`;
+  }
+  if (!(price > 0)) throw new Error('請輸入價格');
+  if (side === 'buy') {
+    const need = qty * price * usdFx(sym) * (1 + feeRate(sym, 'buy'));
+    if (need > P().cash + 1e-6) throw new Error(`現金不足：需要約 ${money(need, rate())}`);
+  }
+  // 掛單時就已滿足條件的限價單，直接以市價成交（停損單則不行，避免誤觸）
+  const o = { id: Date.now().toString(36), sym, side, type, qty, price, created: Date.now() };
+  if (type === 'stop' && orderHit(o, t.price)) throw new Error(`目前價格 ${fmt(t.price, sym)} 已經${side === 'sell' ? '低於' : '高於'}觸發價，請改用市價單`);
+  P().orders.push(o); savePaper();
+  checkOrders(sym);
+  return P().orders.includes(o) ? `已掛單：${orderText(o)}` : `限價單已立即成交`;
+}
+const orderHit = (o, px) => (o.type === 'limit' ? (o.side === 'buy' ? px <= o.price : px >= o.price) : (o.side === 'buy' ? px >= o.price : px <= o.price));
+const orderText = o => `${o.type === 'limit' ? '限價' : '停損 / 觸價'}${sideText(o.side)} ${o.sym} ${o.qty} @ ${fmt(o.price, o.sym)}`;
+function checkOrders(sym) {
+  const p = P(); if (!p || !p.orders.length) return;
+  const t = state.tickers[sym]; if (!t || !tradable(sym)) return;
+  let changed = false;
+  for (const o of [...p.orders]) {
+    if (o.sym !== sym || !orderHit(o, t.price)) continue;
+    p.orders = p.orders.filter(x => x !== o); changed = true;
+    try {
+      // 限價單以「現價與限價較有利者」成交；停損 / 觸價單以現價成交
+      const px = o.type === 'limit' ? (o.side === 'buy' ? Math.min(t.price, o.price) : Math.max(t.price, o.price)) : t.price;
+      fill(sym, o.side, o.qty, px, o.type);
+      notify(`✅ 模擬交易成交`, `${orderText(o)} 已成交，成交價 ${fmt(px, sym)} ${pairLabel(sym)}`);
+    } catch (e) { notify('⚠️ 掛單已取消', `${orderText(o)}：${e.message}`); }
+  }
+  if (changed) { savePaper(); scheduleHoldings(); }
+}
+
+/* ---------- 帳戶畫面 ---------- */
+function paperTotals() {
+  const p = P(); let mv = 0, unreal = 0, ok = true;
+  for (const [sym, pos] of Object.entries(p.positions)) {
+    const px = state.tickers[sym]?.price; if (px == null) { ok = false; continue; }
+    mv += pos.qty * px * usdFx(sym); unreal += (px - pos.cost) * pos.qty * usdFx(sym);
+  }
+  const equity = p.cash + mv;
+  return { mv, unreal, equity, pl: equity - p.initial, ok };
+}
+let paperTab = 'pos';
+function renderHoldings() { // 名稱沿用舊版，實際畫的是模擬交易帳戶
+  ensurePaper();
+  const p = P(), T = paperTotals(), f = rate();
+  $('#pa-equity').textContent = money(T.equity, f);
+  $('#pa-cash').textContent = money(p.cash, f);
+  $('#pa-mv').textContent = money(T.mv, f);
+  $('#pa-pl').innerHTML = `<span class="${cl(T.pl)}">${money(T.pl, f)} (${pct((T.equity / p.initial - 1) * 100)})</span>`;
+  $('#pa-real').innerHTML = `<span class="${cl(p.realized)}">${money(p.realized, f)}</span>`;
+  $('#pa-unreal').innerHTML = `<span class="${cl(T.unreal)}">${money(T.unreal, f)}</span>`;
+  document.querySelectorAll('.cur-acct').forEach(x => (x.textContent = state.cur === 'TWD' ? 'TWD' : 'USD'));
+  // 持倉
+  const rows = Object.entries(p.positions).map(([sym, pos]) => {
+    const px = state.tickers[sym]?.price, val = px != null ? px * pos.qty : null;
+    return { sym, ...pos, px, val, pl: val != null ? (px - pos.cost) * pos.qty : null, plPct: px != null ? (px / pos.cost - 1) * 100 : null };
+  });
+  $('#pos-table tbody').innerHTML = rows.length ? rows.map(r => `<tr>
+      <td><b>${r.sym}</b>${isTW(r.sym) ? ` <span class="tw-name">${esc(twName(r.sym))}</span>` : ''}</td>
+      <td>${+r.qty.toFixed(6)}</td><td>${fmt(r.cost, r.sym)}</td><td>${fmt(r.px, r.sym)}</td><td>${money(r.val, fx(r.sym))}</td>
+      <td class="${cl(r.pl)}">${money(r.pl, fx(r.sym))} <span class="muted">(${pct(r.plPct)})</span></td>
+      <td>${T.equity ? ((r.val || 0) * usdFx(r.sym) / T.equity * 100).toFixed(1) + '%' : '—'}</td>
+      <td class="act"><button class="mini buy" data-quick="buy" data-sym="${r.sym}">買</button><button class="mini sell" data-quick="sell" data-sym="${r.sym}">賣</button></td></tr>`).join('')
+    : '<tr><td colspan="8" class="muted center">目前沒有持倉。在上方輸入商品與數量，按「買進」開始模擬交易</td></tr>';
+  // 委託中
+  $('#ord-table tbody').innerHTML = p.orders.length ? p.orders.map(o => `<tr>
+      <td><b>${o.sym}</b></td><td class="${o.side === 'buy' ? 'up' : 'down'}">${o.type === 'limit' ? '限價' : '停損 / 觸價'}${sideText(o.side)}</td>
+      <td>${o.qty}</td><td>${fmt(o.price, o.sym)}</td><td>${fmt(state.tickers[o.sym]?.price, o.sym)}</td>
+      <td class="muted">${new Date(o.created).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
+      <td><button class="x" data-cancel="${o.id}" title="取消">✕</button></td></tr>`).join('')
+    : '<tr><td colspan="7" class="muted center">沒有委託中的掛單</td></tr>';
+  // 成交紀錄
+  $('#trade-table tbody').innerHTML = p.trades.length ? p.trades.slice(0, 200).map(t => `<tr>
+      <td class="muted">${new Date(t.t).toLocaleString('zh-TW', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
+      <td><b>${t.sym}</b></td><td class="${t.side === 'buy' ? 'up' : 'down'}">${sideText(t.side)}${t.type !== 'market' ? `<span class="muted">（${t.type === 'limit' ? '限價' : '停損'}）</span>` : ''}</td>
+      <td>${+t.qty.toFixed(6)}</td><td>${fmt(t.price, t.sym)}</td><td>${money(t.fee, rate())}</td>
+      <td class="${cl(t.realized)}">${t.realized == null ? '—' : money(t.realized, rate())}</td></tr>`).join('')
+    : '<tr><td colspan="7" class="muted center">還沒有成交紀錄</td></tr>';
+  $('#tab-ord').textContent = `委託中${p.orders.length ? `（${p.orders.length}）` : ''}`;
+  if (T.ok) recordEquity(T.equity);
+  renderHistory();
+  updateEstimate();
+}
+document.querySelectorAll('#paper-tabs button').forEach(b => b.addEventListener('click', () => {
+  paperTab = b.dataset.tab;
+  document.querySelectorAll('#paper-tabs button').forEach(x => x.classList.toggle('on', x === b));
+  ['pos', 'ord', 'trade'].forEach(k => ($(`#tab-${k}-box`).hidden = k !== paperTab));
+}));
+$('#ord-table').addEventListener('click', e => {
+  const b = e.target.closest('[data-cancel]'); if (!b) return;
+  P().orders = P().orders.filter(o => o.id !== b.dataset.cancel); savePaper(); renderHoldings();
 });
 
-/* ---------- 總資產走勢（每天記錄一筆） ---------- */
+/* ---------- 下單 ---------- */
+let ordSide = 'buy';
+function setSide(side) {
+  ordSide = side;
+  document.querySelectorAll('#ord-side button').forEach(b => b.classList.toggle('on', b.dataset.side === side));
+  $('#ord-submit').textContent = sideText(side);
+  $('#ord-submit').className = side === 'buy' ? 'primary' : 'danger';
+  updateEstimate();
+}
+function ordSym() { const v = $('#ord-sym').value.trim().toUpperCase(); return state.watch.find(s => s === v) || null; }
+function syncOrdType() {
+  const type = $('#ord-type').value;
+  $('#ord-price').hidden = type === 'market';
+  $('#ord-price').placeholder = type === 'limit' ? '限價' : '觸發價';
+  updateEstimate();
+}
+function updateEstimate() {
+  const el = $('#ord-est'), sym = ordSym(), qty = parseFloat($('#ord-qty').value);
+  if (!sym) { el.textContent = '輸入代號，或在圖表上方按「模擬買進 / 模擬賣出」'; return; }
+  const t = state.tickers[sym], type = $('#ord-type').value;
+  const px = type === 'market' ? t?.price : parseFloat($('#ord-price').value) / fx(sym);
+  const hold = P().positions[sym]?.qty || 0;
+  let txt = `現價 ${fmt(t?.price, sym)} ${pairLabel(sym)} · 持有 ${+hold.toFixed(6)}`;
+  if (qty > 0 && px > 0) {
+    const n = qty * px * usdFx(sym), fee = n * feeRate(sym, ordSide);
+    txt += ` · 預估金額 ${money(n, rate())}、手續費 ${money(fee, rate())}`;
+  }
+  if (isStock(sym) && !tradable(sym)) txt += ' · 美股非正規交易時段，市價單無法成交';
+  el.textContent = txt;
+}
+['#ord-qty', '#ord-price', '#ord-sym'].forEach(id => $(id).addEventListener('input', updateEstimate));
+$('#ord-type').addEventListener('change', syncOrdType);
+$('#ord-side').addEventListener('click', e => { const b = e.target.closest('button[data-side]'); if (b) setSide(b.dataset.side); });
+$('#ord-pct').addEventListener('click', e => {
+  const b = e.target.closest('button[data-pct]'); if (!b) return;
+  const sym = ordSym(); if (!sym) { updateEstimate(); return; }
+  const k = +b.dataset.pct / 100, type = $('#ord-type').value;
+  const px = type === 'market' ? state.tickers[sym]?.price : parseFloat($('#ord-price').value) / fx(sym);
+  let q;
+  if (ordSide === 'sell') q = (P().positions[sym]?.qty || 0) * k;
+  else { if (!(px > 0)) return; q = (P().cash * k) / (px * usdFx(sym) * (1 + feeRate(sym, 'buy'))); }
+  $('#ord-qty').value = roundQty(sym, q) || '';
+  updateEstimate();
+});
+// 從圖表或持倉快速帶入商品
+function quickOrder(sym, side) {
+  $('#ord-sym').value = sym; setSide(side);
+  $('#ord-type').value = 'market'; syncOrdType();
+  if (side === 'sell') $('#ord-qty').value = P().positions[sym]?.qty || '';
+  $('#portfolio-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  updateEstimate(); setTimeout(() => $('#ord-qty').focus({ preventScroll: true }), 400);
+}
+$('#pos-table').addEventListener('click', e => { const b = e.target.closest('[data-quick]'); if (b) quickOrder(b.dataset.sym, b.dataset.quick); });
+$('#detail-buy').addEventListener('click', () => state.selected && quickOrder(state.selected, 'buy'));
+$('#detail-sell').addEventListener('click', () => state.selected && quickOrder(state.selected, 'sell'));
+$('#order-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = $('#ord-msg'); msg.className = 'note'; msg.textContent = '';
+  let sym = ordSym();
+  if (!sym) sym = await addSymbol($('#ord-sym').value);
+  if (!sym) return;
+  $('#ord-sym').value = sym;
+  try {
+    const type = $('#ord-type').value;
+    const res = placeOrder({ sym, side: ordSide, type, qty: parseFloat($('#ord-qty').value), price: parseFloat($('#ord-price').value) / fx(sym) });
+    msg.className = 'note ok'; msg.textContent = '✓ ' + res;
+    $('#ord-qty').value = '';
+    renderHoldings();
+  } catch (err) { msg.className = 'note err'; msg.textContent = err.message; }
+});
+
+/* ---------- 帳戶設定 ---------- */
+$('#paper-settings').addEventListener('click', () => {
+  const p = P(), f = p.fees;
+  $('#ps-initial').value = Math.round(p.initial); $('#ps-crypto').value = f.crypto; $('#ps-us').value = f.us;
+  $('#ps-twbuy').value = f.twBuy; $('#ps-twsell').value = f.twSell;
+  $('#paper-modal').hidden = false;
+});
+$('#paper-close').addEventListener('click', () => ($('#paper-modal').hidden = true));
+$('#paper-modal').addEventListener('click', e => { if (e.target.id === 'paper-modal') e.target.hidden = true; });
+$('#paper-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const num = id => Math.max(0, parseFloat($(id).value) || 0);
+  P().fees = { crypto: num('#ps-crypto'), us: num('#ps-us'), twBuy: num('#ps-twbuy'), twSell: num('#ps-twsell') };
+  savePaper(); $('#paper-modal').hidden = true; renderHoldings();
+});
+$('#paper-reset').addEventListener('click', () => {
+  const init = Math.max(100, parseFloat($('#ps-initial').value) || 100000);
+  if (!confirm(`確定要重設模擬帳戶嗎？\n所有持倉、掛單、成交紀錄與資產走勢都會清除，並以 ${init.toLocaleString()} 美元重新開始。`)) return;
+  const fees = P().fees; state.paper = newPaper(init); state.paper.fees = fees;
+  savePaper(); hv.key = null; $('#paper-modal').hidden = true; renderHoldings();
+});
+
+/* ---------- 資產走勢（每天記錄一筆總資產） ---------- */
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let histSavedAt = 0;
-function recordHistory(v, c) { // v、c 以美元記錄
-  const d = today(), had = !!state.history[d];
-  state.history[d] = { v: +v.toFixed(2), c: +c.toFixed(2) };
-  if (!had || Date.now() - histSavedAt > 10 * 60_000) { histSavedAt = Date.now(); store.set('history', state.history); }
+function recordEquity(eq) { // 美元
+  const p = P(), d = today(), had = p.hist[d] != null;
+  p.hist[d] = +eq.toFixed(2);
+  if (!had || Date.now() - histSavedAt > 10 * 60_000) { histSavedAt = Date.now(); savePaper(); }
 }
 const hv = { chart: null };
 function renderHistory() {
-  const days = Object.keys(state.history).sort(), box = $('#history-box');
-  if (!days.length) { box.hidden = true; return; }
-  box.hidden = false;
+  const p = P(), days = Object.keys(p.hist).sort();
   $('#history-note').textContent = days.length < 2
-    ? '已開始記錄總資產，每天記錄一筆，之後就能看到走勢。登入後換裝置也看得到。'
-    : `共 ${days.length} 天的紀錄（${days[0]} 起）。紫線為市值、灰線為投入成本；台幣金額以目前匯率換算。`;
+    ? '每天會記錄一筆總資產，累積兩天以上就會顯示走勢。登入後換裝置也看得到。'
+    : `共 ${days.length} 天的紀錄（${days[0]} 起）。紫線為總資產、灰線為初始資金；台幣金額以目前匯率換算。`;
   $('#history-chart').hidden = days.length < 2;
   if (!LWC || days.length < 2) return;
   if (!hv.chart) {
@@ -948,12 +1241,12 @@ function renderHistory() {
       localization: { locale: 'zh-TW', priceFormatter: v => money(v) },
     });
     hv.val = hv.chart.addAreaSeries({ lineColor: '#a078ff', topColor: 'rgba(160,120,255,.35)', bottomColor: 'rgba(160,120,255,0)', lineWidth: 2, priceLineVisible: false });
-    hv.cost = hv.chart.addLineSeries({ color: '#8b949e', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+    hv.base = hv.chart.addLineSeries({ color: '#8b949e', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
   }
-  const f = rate(), key = `${days.length}|${days[0]}|${JSON.stringify(state.history[days.at(-1)])}|${state.cur}`;
+  const f = rate(), key = `${days.length}|${days[0]}|${p.hist[days.at(-1)]}|${p.initial}|${state.cur}`;
   if (hv.key === key) return; hv.key = key;
-  hv.val.setData(days.map(d => ({ time: d, value: state.history[d].v * f })));
-  hv.cost.setData(days.map(d => ({ time: d, value: state.history[d].c * f })));
+  hv.val.setData(days.map(d => ({ time: d, value: p.hist[d] * f })));
+  hv.base.setData(days.map(d => ({ time: d, value: p.initial * f })));
   hv.chart.timeScale().fitContent();
 }
 
@@ -961,8 +1254,8 @@ function renderHistory() {
    登入功能由 auth.js（Firebase）提供；這裡負責把資料合併、套用與上傳 */
 const cloud = { user: null, applying: false, timer: null };
 function cloudPayload() {
-  return { watch: state.watch, holdings: state.holdings, alerts: state.alerts, src: state.src, cur: state.cur,
-    tdKey: state.tdKey, manualRate: state.manualRate, history: state.history };
+  return { watch: state.watch, paper: state.paper, alerts: state.alerts, src: state.src, cur: state.cur,
+    tdKey: state.tdKey, fhKey: state.fhKey, manualRate: state.manualRate };
 }
 function cloudDirty() {
   if (!cloud.user || cloud.applying) return;
@@ -983,16 +1276,16 @@ async function applyCloud(d, merge) {
   const L = cloudPayload();
   const next = merge ? {
     watch: [...new Set([...(d.watch || []), ...L.watch])],
-    holdings: { ...L.holdings, ...(d.holdings || {}) },
+    paper: d.paper || L.paper, // 模擬帳戶無法合併，以帳號裡的為準（帳號裡還沒有時用這台裝置的）
     alerts: [...(d.alerts || []), ...L.alerts.filter(a => !(d.alerts || []).some(x => x.id === a.id))],
     src: { ...L.src, ...(d.src || {}) },
-    cur: d.cur || L.cur, tdKey: d.tdKey || L.tdKey, manualRate: d.manualRate ?? L.manualRate,
-    history: { ...L.history, ...(d.history || {}) },
+    cur: d.cur || L.cur, tdKey: d.tdKey || L.tdKey, fhKey: d.fhKey || L.fhKey, manualRate: d.manualRate ?? L.manualRate,
   } : { ...L, ...d };
   cloud.applying = true;
   for (const k of SYNC_KEYS) { state[k] = next[k] ?? state[k]; store.set(k, state[k]); }
   cloud.applying = false;
-  for (const s of [...Object.keys(state.holdings), ...state.alerts.map(a => a.sym)]) if (!state.watch.includes(s)) state.watch.push(s);
+  ensurePaper();
+  for (const s of [...paperSyms(), ...state.alerts.map(a => a.sym)]) if (!state.watch.includes(s)) state.watch.push(s);
   if (state.manualRate) state.twd = state.manualRate;
   if (!state.watch.includes(state.selected)) state.selected = state.watch[0] || null;
   hv.key = null;
@@ -1018,6 +1311,7 @@ window.cloudHooks = {
       SYNC_KEYS.forEach(k => localStorage.removeItem(k));
       localStorage.removeItem('cloudUid');
       Object.keys(localStorage).filter(k => /^(td|tw):/.test(k)).forEach(k => localStorage.removeItem(k));
+      localStorage.removeItem('holdings'); localStorage.removeItem('history');
       location.reload();
     }
   },
@@ -1086,6 +1380,7 @@ $('#auth-logout').addEventListener('click', () => authRun(() => window.cloudApi.
 
 /* ================= 即時串流（WebSocket） ================= */
 function connectWS() {
+  connectFH();
   if (state.ws) { state.ws.onclose = null; state.ws.close(); }
   const streams = state.watch.filter(s => srcType(s) === 'binance').map(s => `${s.toLowerCase()}${QUOTE.toLowerCase()}@miniTicker`);
   if (state.selected && srcType(state.selected) === 'binance') streams.push(`${state.selected.toLowerCase()}${QUOTE.toLowerCase()}@kline_${state.tf}`);
@@ -1099,10 +1394,10 @@ function connectWS() {
       const sym = data.s.slice(0, -QUOTE.length), prev = state.tickers[sym]?.price;
       state.tickers[sym] = { price: +data.c, change: ((+data.c - +data.o) / +data.o) * 100 };
       updateWatchRow(sym, prev);
-      checkAlerts(sym);
+      onPrice(sym);
       scheduleAlertsRender();
       if (sym === state.selected) renderDetailPrice();
-      if (state.holdings[sym]) scheduleHoldings();
+      if (P()?.positions[sym] || P()?.orders.some(o => o.sym === sym)) scheduleHoldings();
     } else if (data.e === 'kline' && data.s === state.selected + QUOTE && data.k.i === state.tf) {
       const k = data.k, bar = { t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v };
       const c = state.candles;
@@ -1165,9 +1460,24 @@ $('#rate-info').addEventListener('click', () => {
   if (state.manualRate) state.twd = n;
   loadRate(); rerenderAll();
 });
-$('#key-btn').addEventListener('click', () => {
-  if (askKey()) { tickers24h(state.watch.filter(isStock)).then(() => rerenderAll(), e => alert(e.message)); refreshAllSignals(); if (isStock(state.selected)) loadDetail(); }
+/* ---------- 美股金鑰設定 ---------- */
+function openKeys(reason) {
+  $('#keys-reason').textContent = reason || ''; $('#keys-reason').hidden = !reason;
+  $('#key-fh').value = state.fhKey; $('#key-td').value = state.tdKey;
+  $('#keys-modal').hidden = false;
+}
+$('#keys-form').addEventListener('submit', e => {
+  e.preventDefault();
+  state.fhKey = $('#key-fh').value.trim(); store.set('fhKey', state.fhKey);
+  state.tdKey = $('#key-td').value.trim(); store.set('tdKey', state.tdKey);
+  $('#keys-modal').hidden = true;
+  fhStatus(); connectFH();
+  tickers24h(state.watch.filter(isStock)).then(() => rerenderAll(), e2 => alert(e2.message));
+  refreshAllSignals(); if (isStock(state.selected)) loadDetail();
 });
+$('#keys-close').addEventListener('click', () => ($('#keys-modal').hidden = true));
+$('#keys-modal').addEventListener('click', e => { if (e.target.id === 'keys-modal') e.target.hidden = true; });
+$('#key-btn').addEventListener('click', () => openKeys());
 $('#cur-toggle').addEventListener('click', e => {
   const b = e.target.closest('button[data-cur]'); if (!b) return;
   state.cur = b.dataset.cur; store.set('cur', state.cur); applyCurrency();
@@ -1175,7 +1485,6 @@ $('#cur-toggle').addEventListener('click', e => {
 function applyCurrency() {
   document.querySelectorAll('#cur-toggle button').forEach(x => x.classList.toggle('on', x.dataset.cur === state.cur));
   document.querySelectorAll('.cur').forEach(x => (x.textContent = curLabel()));
-  $('#hold-cost').placeholder = `平均成本 (${curLabel()})`;
   updateAlertPlaceholder();
   rerenderAll();
 }
@@ -1286,10 +1595,12 @@ $('#alert-table').addEventListener('click', e => {
 /* ================= 啟動 ================= */
 (async function init() {
   // 持倉中的幣種也一併放進自選清單
-  for (const s of [...Object.keys(state.holdings), ...state.alerts.map(a => a.sym)]) if (!state.watch.includes(s)) state.watch.push(s);
+  ensurePaper();
+  for (const s of [...paperSyms(), ...state.alerts.map(a => a.sym)]) if (!state.watch.includes(s)) state.watch.push(s);
   applyCurrency();
   loadRate();
   await loadBinanceSymbols();
+  fhStatus();
   try { await tickers24h(state.watch); } catch (e) { setConn(false); }
   renderWatch(); renderHoldings();
   loadDetail();
@@ -1314,7 +1625,10 @@ $('#alert-table').addEventListener('click', e => {
     }
   };
   setInterval(() => pollSlow(state.watch.filter(isGecko), geckoTickers), 60_000);
-  setInterval(() => { if (usMarketOpen() && state.tdKey) pollSlow(state.watch.filter(isStock), stockTickers); }, 5 * 60_000);
+  // 美股：有 Finnhub 金鑰時以 WebSocket 即時更新，斷線時每 30 秒補抓；只有 Twelve Data 時開盤中每 5 分鐘更新
+  setInterval(() => { if (state.fhKey && !fhLive()) pollSlow(state.watch.filter(isStock), fhQuotes); }, 30_000);
+  setInterval(() => { if (state.fhKey) { fhStatus(); pollSlow(state.watch.filter(isStock), fhQuotes); } }, 5 * 60_000);
+  setInterval(() => { if (!state.fhKey && usMarketOpen() && state.tdKey) pollSlow(state.watch.filter(isStock), stockTickers); }, 5 * 60_000);
   setInterval(() => pollSlow(state.watch.filter(isTW), twTickers), 30 * 60_000); // 台股日線收盤後更新
   // 即時串流斷線時改用輪詢，確保通知仍會觸發
   setInterval(async () => {
