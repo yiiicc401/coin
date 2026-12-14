@@ -28,8 +28,9 @@
     <div class="panel-head">
       <h2>自選清單</h2>
       <form id="add-form">
-        <input id="add-input" placeholder="代號，例如 ADA" maxlength="12" />
+        <input id="add-input" placeholder="代號或名稱，例如 ADA、pepe" maxlength="40" autocomplete="off" />
         <button type="submit">加入</button>
+        <div id="suggest" hidden></div>
       </form>
     </div>
     <table id="watch-table">
@@ -50,6 +51,7 @@
     <div class="price-line">
       <span id="detail-price">—</span>
       <span id="detail-change"></span>
+      <span id="detail-src" class="muted"></span>
     </div>
     <div class="chart-wrap"><canvas id="chart"></canvas></div>
     <div class="legend">
@@ -70,7 +72,7 @@
     <div class="panel-head">
       <h2>我的持倉</h2>
       <form id="hold-form">
-        <input id="hold-sym" placeholder="代號" maxlength="12" />
+        <input id="hold-sym" placeholder="代號或名稱" maxlength="40" />
         <input id="hold-qty" type="number" step="any" min="0" placeholder="數量" />
         <input id="hold-cost" type="number" step="any" min="0" placeholder="平均成本 (USDT)" />
         <button type="submit">新增 / 更新</button>
@@ -88,7 +90,7 @@
     <div class="panel-head">
       <h2>價格通知</h2>
       <form id="alert-form">
-        <input id="alert-sym" placeholder="代號" maxlength="12" />
+        <input id="alert-sym" placeholder="代號或名稱" maxlength="40" />
         <select id="alert-dir">
           <option value="above">價格漲到 ≥</option>
           <option value="below">價格跌到 ≤</option>
@@ -107,7 +109,7 @@
 </main>
 
 <div id="toasts"></div>
-<footer>資料來源：Binance 公開行情 API（免金鑰）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
+<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
 
 <script src="app.js"></script>
 </body>
