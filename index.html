@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>加密貨幣 · 美股 即時看盤與分析</title>
+<title>加密貨幣 · 美股 · 台股 看盤與分析</title>
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 <header>
-  <h1>加密貨幣 · 美股 即時看盤與分析</h1>
+  <h1>加密貨幣 · 美股 · 台股 看盤與分析</h1>
   <div class="head-right">
     <div class="tf" id="cur-toggle">
       <button data-cur="USDT">USDT</button>
@@ -29,7 +29,7 @@
     <div class="panel-head">
       <h2>自選清單</h2>
       <form id="add-form">
-        <input id="add-input" placeholder="代號或名稱，例如 BTC、NVDA、台積電" maxlength="40" autocomplete="off" />
+        <input id="add-input" placeholder="代號或名稱，例如 BTC、NVDA、2330" maxlength="40" autocomplete="off" />
         <button type="submit">加入</button>
         <div id="suggest" hidden></div>
       </form>
@@ -111,7 +111,7 @@
 </main>
 
 <div id="toasts"></div>
-<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美股：Twelve Data（開盤時約每 5 分鐘更新）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
+<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美股：Twelve Data（開盤時約每 5 分鐘更新）；台股：FinMind（日線，收盤後更新，以台幣計價）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
 
 <script src="app.js"></script>
 </body>

@@ -11,7 +11,7 @@ h2 { font-size: 16px; margin: 0; }
 .conn { font-size: 12px; }
 .conn.on { color: var(--up); } .conn.off { color: var(--muted); }
 .disclaimer { margin: 12px 20px 0; padding: 10px 14px; border: 1px solid #5a4a12; background: #2a2410; border-radius: 8px; color: #e8d9a8; line-height: 1.5; }
-main { display: grid; grid-template-columns: 400px 1fr; gap: 16px; padding: 16px 20px; }
+main { display: grid; grid-template-columns: 430px 1fr; gap: 16px; padding: 16px 20px; }
 #portfolio-panel { grid-column: 1 / -1; }
 @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
@@ -77,3 +77,10 @@ select { background: var(--bg); color: var(--text); border: 1px solid var(--line
 #detail-src { font-size: 12px; }
 .tag-stock { background: rgba(74,163,255,.18); color: #4aa3ff; }
 #key-btn { font-size: 12px; padding: 4px 8px; }
+.tag-tw { background: rgba(240,185,11,.15); color: var(--warn); }
+.tw-name { font-size: 12px; color: #c9d1d9; }
+#tf button:disabled { opacity: .35; cursor: not-allowed; }
+.tw-name { display: inline-block; max-width: 5.5em; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+#watch-table td:first-child { white-space: nowrap; }
+#watch-table th, #watch-table td { padding-left: 4px; padding-right: 4px; }
+footer { padding: 10px 20px 24px; line-height: 1.6; }
