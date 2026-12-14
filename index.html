@@ -6,12 +6,12 @@
 <meta name="theme-color" content="#0e1117" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>加密貨幣 · 美股 · 台股 看盤與分析</title>
+<title>加密貨幣 · 美股 · 台股 模擬交易</title>
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 <header>
-  <h1>加密貨幣 · 美股 · 台股 看盤與分析</h1>
+  <h1>加密貨幣 · 美股 · 台股 模擬交易</h1>
   <div class="head-right">
     <span id="sync-status" class="sync off"></span>
     <button id="auth-btn">登入 / 註冊</button>
@@ -20,7 +20,7 @@
       <button data-cur="TWD">台幣 TWD</button>
     </div>
     <span id="rate-info" class="muted" title="點一下可手動設定匯率"></span>
-    <button id="key-btn" title="設定美股資料（Twelve Data）的 API 金鑰">美股金鑰</button>
+    <button id="key-btn" title="設定美股資料的 API 金鑰（Finnhub / Twelve Data）">美股金鑰</button>
     <div id="conn" class="conn off">● 連線中…</div>
   </div>
 </header>
@@ -63,6 +63,10 @@
       <span id="detail-price">—</span>
       <span id="detail-change"></span>
       <span id="detail-src" class="muted"></span>
+      <span class="quick">
+        <button id="detail-buy" type="button" class="mini buy">模擬買進</button>
+        <button id="detail-sell" type="button" class="mini sell">模擬賣出</button>
+      </span>
     </div>
     <div class="chart-wrap">
       <div id="chart"></div>
@@ -88,27 +92,70 @@
 
   <section class="panel" id="portfolio-panel">
     <div class="panel-head">
-      <h2>我的持倉</h2>
-      <form id="hold-form">
-        <input id="hold-sym" placeholder="代號或名稱" maxlength="40" />
-        <input id="hold-qty" type="number" step="any" min="0" placeholder="數量" />
-        <input id="hold-cost" type="number" step="any" min="0" placeholder="平均成本 (USDT)" />
-        <button type="submit">新增 / 更新</button>
-      </form>
+      <h2>模擬交易</h2>
+      <button id="paper-settings" type="button">⚙ 帳戶設定</button>
     </div>
-    <div class="tbl">
-    <table id="hold-table">
-      <thead><tr><th>商品</th><th>數量</th><th>成本</th><th>現價</th><th>市值</th><th>損益</th><th>佔比</th><th></th></tr></thead>
-      <tbody></tbody>
-      <tfoot><tr><td colspan="4">合計</td><td id="tot-val">—</td><td id="tot-pl">—</td><td></td><td></td></tr></tfoot>
-    </table>
+    <div class="acct">
+      <div class="stat big"><span>總資產（<span class="cur-acct">USD</span>）</span><b id="pa-equity">—</b></div>
+      <div class="stat"><span>總損益</span><b id="pa-pl">—</b></div>
+      <div class="stat"><span>可用現金</span><b id="pa-cash">—</b></div>
+      <div class="stat"><span>持倉市值</span><b id="pa-mv">—</b></div>
+      <div class="stat"><span>未實現損益</span><b id="pa-unreal">—</b></div>
+      <div class="stat"><span>已實現損益</span><b id="pa-real">—</b></div>
     </div>
-    <div id="history-box" hidden>
-      <h3 class="sub">總資產走勢</h3>
+
+    <form id="order-form" autocomplete="off">
+      <div id="ord-side" class="seg">
+        <button type="button" data-side="buy" class="buy on">買進</button>
+        <button type="button" data-side="sell" class="sell">賣出</button>
+      </div>
+      <input id="ord-sym" placeholder="代號，例如 BTC、NVDA" maxlength="40" />
+      <select id="ord-type">
+        <option value="market">市價單</option>
+        <option value="limit">限價單</option>
+        <option value="stop">停損 / 觸價單</option>
+      </select>
+      <input id="ord-price" type="number" step="any" min="0" placeholder="限價" hidden />
+      <input id="ord-qty" type="number" step="any" min="0" placeholder="數量" />
+      <div id="ord-pct" class="pct">
+        <button type="button" data-pct="25">25%</button><button type="button" data-pct="50">50%</button>
+        <button type="button" data-pct="75">75%</button><button type="button" data-pct="100">全部</button>
+      </div>
+      <button id="ord-submit" type="submit" class="primary">買進</button>
+    </form>
+    <p id="ord-est" class="note"></p>
+    <p id="ord-msg" class="note"></p>
+
+    <div id="paper-tabs" class="tabs">
+      <button type="button" data-tab="pos" class="on">持倉</button>
+      <button type="button" data-tab="ord" id="tab-ord">委託中</button>
+      <button type="button" data-tab="trade">成交紀錄</button>
+    </div>
+    <div id="tab-pos-box" class="tbl">
+      <table id="pos-table">
+        <thead><tr><th>商品</th><th>數量</th><th>均價</th><th>現價</th><th>市值</th><th>未實現損益</th><th>佔比</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div id="tab-ord-box" class="tbl" hidden>
+      <table id="ord-table">
+        <thead><tr><th>商品</th><th>類型</th><th>數量</th><th>委託價</th><th>現價</th><th>時間</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div id="tab-trade-box" class="tbl" hidden>
+      <table id="trade-table">
+        <thead><tr><th>時間</th><th>商品</th><th>買賣</th><th>數量</th><th>成交價</th><th>手續費</th><th>已實現損益</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div id="history-box">
+      <h3 class="sub">資產走勢</h3>
       <div id="history-chart"></div>
       <p id="history-note" class="note"></p>
     </div>
-    <p class="note">未登入時，資料只存在這台裝置的瀏覽器；<b>登入後會同步到你的帳號</b>，換手機或電腦登入都看得到。</p>
+    <p class="note">這是<b>模擬交易</b>：使用虛擬資金，以網站上的即時 / 最新報價成交，不會真的下單。美股只在正規交易時段（美東 9:30–16:00）成交；台股以最近收盤價成交。登入後帳戶會同步到你的帳號。</p>
   </section>
 
   <section class="panel" id="alert-panel">
@@ -136,7 +183,7 @@
 </main>
 
 <div id="toasts"></div>
-<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美股：Twelve Data（開盤時約每 5 分鐘更新）；台股：FinMind（日線，收盤後更新，以台幣計價）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。
+<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美股：Finnhub（即時成交）、Twelve Data（K 線）；台股：FinMind（日線，收盤後更新，以台幣計價）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。
   圖表：<a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a>（Apache-2.0）。</footer>
 
 <div id="auth-modal" class="modal" hidden>
@@ -158,7 +205,7 @@
       <button id="auth-forgot" type="button" class="link">忘記密碼？</button>
       <div class="or">或</div>
       <button id="auth-google" type="button">使用 Google 帳號登入</button>
-      <p class="note">登入後，自選清單、持倉、價格通知、總資產紀錄與設定會同步到你的帳號。</p>
+      <p class="note">登入後，自選清單、模擬交易帳戶、價格通知與設定會同步到你的帳號。</p>
     </form>
     <div id="auth-user" hidden>
       <p>目前登入：<b id="auth-who"></b></p>
@@ -166,6 +213,46 @@
       <button id="auth-logout" type="button">登出</button>
     </div>
     <p id="auth-err" class="auth-err"></p>
+  </div>
+</div>
+
+<div id="keys-modal" class="modal" hidden>
+  <div class="modal-box" role="dialog" aria-labelledby="keys-title">
+    <button id="keys-close" class="x modal-x" aria-label="關閉">✕</button>
+    <h2 id="keys-title">美股資料金鑰</h2>
+    <p id="keys-reason" class="note warn" hidden></p>
+    <form id="keys-form" class="stack">
+      <label>Finnhub 金鑰（即時報價，建議）
+        <input id="key-fh" autocomplete="off" spellcheck="false" placeholder="貼上 Finnhub API Key" />
+      </label>
+      <p class="note">到 <a href="https://finnhub.io/register" target="_blank" rel="noopener">finnhub.io</a> 免費註冊 → Dashboard 複製 API Key。提供美股即時成交價。</p>
+      <label>Twelve Data 金鑰（K 線圖與分析）
+        <input id="key-td" autocomplete="off" spellcheck="false" placeholder="貼上 Twelve Data API Key" />
+      </label>
+      <p class="note">到 <a href="https://twelvedata.com/register" target="_blank" rel="noopener">twelvedata.com</a> 免費註冊 → API Keys 複製。美股的 K 線圖、建議與預測需要它。</p>
+      <button type="submit" class="primary">儲存</button>
+      <p class="note">金鑰只存在你的瀏覽器；登入後會同步到你自己的帳號。</p>
+    </form>
+  </div>
+</div>
+
+<div id="paper-modal" class="modal" hidden>
+  <div class="modal-box" role="dialog" aria-labelledby="paper-title">
+    <button id="paper-close" class="x modal-x" aria-label="關閉">✕</button>
+    <h2 id="paper-title">模擬帳戶設定</h2>
+    <form id="paper-form" class="stack">
+      <h3 class="sub">手續費（%）</h3>
+      <div class="grid2">
+        <label>加密貨幣<input id="ps-crypto" type="number" step="any" min="0" /></label>
+        <label>美股<input id="ps-us" type="number" step="any" min="0" /></label>
+        <label>台股買進<input id="ps-twbuy" type="number" step="any" min="0" /></label>
+        <label>台股賣出（含證交稅）<input id="ps-twsell" type="number" step="any" min="0" /></label>
+      </div>
+      <button type="submit" class="primary">儲存手續費</button>
+      <h3 class="sub">重設帳戶</h3>
+      <label>初始資金（美元）<input id="ps-initial" type="number" step="100" min="100" /></label>
+      <button id="paper-reset" type="button" class="danger">清除所有紀錄並重新開始</button>
+    </form>
   </div>
 </div>
 
