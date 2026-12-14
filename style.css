@@ -201,6 +201,7 @@ button.mini.sell { color: var(--down); border-color: rgba(246,70,93,.5); }
   #order-form .seg, #order-form #ord-sym, #order-form .pct, #ord-submit { grid-column: 1 / -1; }
   #order-form input, #order-form select { width: 100%; font-size: 16px; }
   #ord-price[hidden] + #ord-qty { grid-column: 2; }
+  #order-form:has(#ord-lev:not([hidden])) #ord-price[hidden] + #ord-qty { grid-column: 1 / -1; }
   .seg button { flex: 1; padding: 9px; }
   .pct button { flex: 1; }
   #ord-submit { padding: 10px; font-size: 15px; }
@@ -220,3 +221,11 @@ button.line-btn:hover { filter: brightness(1.08); }
 #line-code-box a { color: #06c755; font-weight: 600; }
 #line-code-box p { margin: 0; font-size: 12px; }
 .line-code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 20px; letter-spacing: 3px; background: #0b0f17; padding: 2px 10px; border-radius: 6px; border: 1px dashed #06c755; }
+
+/* 合約 / 槓桿 */
+.seg.mode button.on { background: rgba(240,185,11,.15); border-color: var(--warn); color: var(--warn); font-weight: 600; }
+#ord-lev { font-weight: 600; color: var(--warn); }
+.lev { display: inline-block; font-size: 11px; font-weight: 600; color: var(--warn); border: 1px solid rgba(240,185,11,.5); border-radius: 4px; padding: 0 4px; line-height: 16px; }
+#mpos-box { margin-top: 12px; }
+#mpos-box .sub { margin: 0 0 6px; }
+td.liq-near { font-weight: 600; }

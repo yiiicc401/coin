@@ -172,7 +172,7 @@ function setTicker(sym, price, change) {
   onPrice(sym);
 }
 // 價格變動時：檢查價格通知與模擬交易的掛單
-function onPrice(sym) { checkAlerts(sym); checkOrders(sym); }
+function onPrice(sym) { checkAlerts(sym); checkOrders(sym); checkLiq(sym); }
 async function binanceTickers(syms) {
   if (!syms.length) return;
   const q = list => `/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(list.map(s => s + QUOTE)))}`;
@@ -965,12 +965,12 @@ $('#chart-reset').addEventListener('click', () => drawChart(true));
 
 /* ================= 模擬交易 =================
    虛擬資金以美元記帳；台股成交金額按當下匯率換算。價格一律用網站上的即時 / 最新報價成交。 */
-const PAPER_FEES = { crypto: 0.1, us: 0, twBuy: 0.1425, twSell: 0.4425 }; // 百分比；台股賣出含 0.3% 證交稅
-const newPaper = (initial = 100000) => ({ initial, cash: initial, positions: {}, orders: [], trades: [], hist: {}, realized: 0, fees: { ...PAPER_FEES }, created: Date.now() });
+const PAPER_FEES = { crypto: 0.1, us: 0, twBuy: 0.1425, twSell: 0.4425, fut: 0.05 }; // 百分比；台股賣出含 0.3% 證交稅；fut = 加密貨幣合約
+const newPaper = (initial = 100000) => ({ initial, cash: initial, positions: {}, margin: {}, orders: [], trades: [], hist: {}, realized: 0, fees: { ...PAPER_FEES }, created: Date.now() });
 const usdFx = sym => (isTW(sym) ? 1 / state.twd : 1);   // 原始幣別 → 美元
 const P = () => state.paper;
 function ensurePaper() {
-  if (state.paper) return;
+  if (state.paper) { state.paper.margin ||= {}; state.paper.fees.fut ??= PAPER_FEES.fut; return; }
   // 舊版「我的持倉」轉成模擬帳戶的初始部位：初始資金 = 10 萬美元 + 舊持倉成本
   const p = newPaper(), old = store.get('holdings', {});
   for (const [sym, h] of Object.entries(old)) {
@@ -981,7 +981,8 @@ function ensurePaper() {
   state.paper = p; savePaper();
 }
 const savePaper = () => store.set('paper', state.paper);
-const paperSyms = () => [...Object.keys(P()?.positions || {}), ...(P()?.orders || []).map(o => o.sym)];
+const paperSyms = () => [...Object.keys(P()?.positions || {}), ...Object.keys(P()?.margin || {}), ...(P()?.orders || []).map(o => o.sym)];
+const inPaper = sym => !!(P()?.positions[sym] || P()?.margin?.[sym] || P()?.orders.some(o => o.sym === sym));
 const feeRate = (sym, side) => (isTW(sym) ? (side === 'buy' ? P().fees.twBuy : P().fees.twSell) : isEquity(sym) ? P().fees.us : P().fees.crypto) / 100;
 const qtyStep = sym => (isEquity(sym) ? 1 : 1e-6);  // 股票以「股」為單位，加密貨幣到小數 6 位
 const roundQty = (sym, q) => (isEquity(sym) ? Math.floor(q + 1e-9) : Math.floor(q * 1e6 + 1e-6) / 1e6);
@@ -1016,12 +1017,72 @@ function fill(sym, side, qty, price, type = 'market') {
   savePaper();
   return { notional, fee, realized };
 }
+/* ---------- 合約 / 槓桿（逐倉）----------
+   加密貨幣：永續合約，1–100 倍，維持保證金率 0.5%
+   美股：信用交易（融資做多 / 融券放空），1–2 倍，維持保證金率 做多 25%、放空 30%
+   每個商品一個倉位；價格碰到強平價時強制平倉，該倉位保證金歸零 */
+const LEV_OPTS = sym => (isStock(sym) ? [1, 2] : [1, 2, 3, 5, 10, 20, 50, 100]);
+const maxLev = sym => Math.max(...LEV_OPTS(sym));
+const mmRate = (sym, dir) => (isStock(sym) ? (dir === 'long' ? 0.25 : 0.30) : 0.005);
+const mFeeRate = sym => (isStock(sym) ? P().fees.us : P().fees.fut ?? PAPER_FEES.fut) / 100;
+const dirText = d => (d === 'long' ? '多' : '空');
+const sideDir = side => (side === 'buy' ? 'long' : 'short');
+// 強平價：倉位權益（保證金 + 未實現損益）跌到 維持保證金率 × 倉位市值 時
+function liqPrice(sym, pos) {
+  const m = pos.margin / (pos.qty * usdFx(sym)), mm = mmRate(sym, pos.dir);
+  const px = pos.dir === 'long' ? (pos.entry - m) / (1 - mm) : (pos.entry + m) / (1 + mm);
+  return px > 0 ? px : null;
+}
+const mPnl = (sym, pos, px) => (pos.dir === 'long' ? px - pos.entry : pos.entry - px) * pos.qty * usdFx(sym);
+function addTrade(t) {
+  const p = P();
+  p.trades.unshift({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), t: Date.now(), ...t });
+  if (p.trades.length > 2000) p.trades.length = 2000;
+}
+// 合約成交：同方向 = 開倉 / 加倉；反方向 = 減倉 / 平倉（不能超過持倉數量）
+function fillMargin(sym, dir, qty, price, type = 'market', lev = 1) {
+  const p = P(), uf = usdFx(sym), notional = qty * price * uf, fee = notional * mFeeRate(sym);
+  const pos = p.margin[sym];
+  if (!pos || pos.dir === dir) {
+    const m = notional / lev;
+    if (m + fee > p.cash + 1e-6) throw new Error(`現金不足：需要保證金 ${money(m, rate())} + 手續費 ${money(fee, rate())}，可用 ${money(p.cash, rate())}`);
+    p.cash -= m + fee; p.realized -= fee;
+    if (pos) { pos.entry = (pos.entry * pos.qty + price * qty) / (pos.qty + qty); pos.qty += qty; pos.margin += m; pos.lev = +(pos.qty * pos.entry * uf / pos.margin).toFixed(2); }
+    else p.margin[sym] = { dir, qty, entry: price, margin: m, lev, opened: Date.now() };
+    addTrade({ sym, side: dir === 'long' ? 'buy' : 'sell', qty, price, fee, realized: -fee || 0, type, mode: 'margin', act: 'open', dir, lev });
+  } else {
+    if (qty > pos.qty + 1e-9) throw new Error(`超過目前${dirText(pos.dir)}單數量 ${+pos.qty.toFixed(6)}；請先平倉再反向開倉`);
+    const part = Math.min(1, qty / pos.qty), mPart = pos.margin * part;
+    const pnl = Math.max(-mPart, mPnl(sym, pos, price) * part); // 逐倉：最多賠掉這部分的保證金
+    p.cash += mPart + pnl - fee;
+    const realized = pnl - fee; p.realized += realized;
+    pos.qty -= qty; pos.margin -= mPart;
+    if (pos.qty <= 1e-9) delete p.margin[sym];
+    addTrade({ sym, side: pos.dir === 'long' ? 'sell' : 'buy', qty, price, fee, realized, type, mode: 'margin', act: 'close', dir: pos.dir, lev: pos.lev });
+  }
+  savePaper();
+  return { notional, fee };
+}
+// 強制平倉檢查
+function checkLiq(sym) {
+  const p = P(), pos = p?.margin?.[sym], t = state.tickers[sym];
+  if (!pos || !t || !tradable(sym)) return;
+  const liq = liqPrice(sym, pos);
+  if (liq == null || (pos.dir === 'long' ? t.price > liq : t.price < liq)) return;
+  delete p.margin[sym];
+  p.realized -= pos.margin;
+  addTrade({ sym, side: pos.dir === 'long' ? 'sell' : 'buy', qty: pos.qty, price: t.price, fee: 0, realized: -pos.margin, type: 'liq', mode: 'margin', act: 'liq', dir: pos.dir, lev: pos.lev });
+  savePaper(); scheduleHoldings();
+  notify('💥 強制平倉', `${sym} ${pos.lev}x ${dirText(pos.dir)}單 ${+pos.qty.toFixed(6)} 在 ${fmt(t.price, sym)} 觸及強平價 ${fmt(liq, sym)}，損失保證金 ${money(pos.margin, rate())}`);
+}
+
 // 下單：市價單立即成交；限價單 / 停損單掛著，價格到了才成交
-function placeOrder({ sym, side, type, qty, price }) {
+function placeOrder({ sym, side, type, qty, price, mode = 'spot', lev = 1 }) {
   const t = state.tickers[sym];
   if (!t || !(t.price > 0)) throw new Error(`目前沒有 ${sym} 的報價，請稍後再試`);
   qty = roundQty(sym, qty);
   if (!(qty > 0)) throw new Error(isEquity(sym) ? '數量至少 1 股' : '請輸入數量');
+  if (mode === 'margin') return placeMargin({ sym, side, type, qty, price, lev, t });
   const pos = P().positions[sym]?.qty || 0;
   const pendingSell = P().orders.filter(o => o.sym === sym && o.side === 'sell').reduce((a, o) => a + o.qty, 0);
   if (side === 'sell' && qty > pos - pendingSell + 1e-9) throw new Error(`可賣數量不足：持有 ${pos}${pendingSell ? `，其中 ${pendingSell} 已掛單` : ''}`);
@@ -1042,8 +1103,31 @@ function placeOrder({ sym, side, type, qty, price }) {
   checkOrders(sym);
   return P().orders.includes(o) ? `已掛單：${orderText(o)}` : `限價單已立即成交`;
 }
+function placeMargin({ sym, side, type, qty, price, lev, t }) {
+  if (isTW(sym)) throw new Error('台股暫不支援合約 / 信用交易模擬，請用現貨');
+  lev = Math.min(maxLev(sym), Math.max(1, Math.round(lev) || 1));
+  const dir = sideDir(side), pos = P().margin[sym];
+  const label = pos && pos.dir !== dir ? `平${dirText(pos.dir)}` : `開${dirText(dir)}`;
+  if (pos && pos.dir !== dir && qty > pos.qty + 1e-9) throw new Error(`超過目前${dirText(pos.dir)}單數量 ${+pos.qty.toFixed(6)}；請先平倉再反向開倉`);
+  if (type === 'market') {
+    if (!tradable(sym)) throw new Error('美股目前不在正規交易時段（美東 9:30–16:00），市價單無法成交；可改掛限價單');
+    const r = fillMargin(sym, dir, qty, t.price, 'market', lev);
+    return `${label} ${sym} ${qty} @ ${fmt(t.price, sym)}${label.startsWith('開') ? `（${lev}x）` : ''}，手續費 ${money(r.fee, rate())}`;
+  }
+  if (!(price > 0)) throw new Error('請輸入價格');
+  if (!pos || pos.dir === dir) {
+    const need = qty * price * usdFx(sym) * (1 / lev + mFeeRate(sym));
+    if (need > P().cash + 1e-6) throw new Error(`現金不足：需要約 ${money(need, rate())}`);
+  }
+  const o = { id: Date.now().toString(36), sym, side, type, qty, price, created: Date.now(), mode: 'margin', lev };
+  if (type === 'stop' && orderHit(o, t.price)) throw new Error(`目前價格 ${fmt(t.price, sym)} 已經${side === 'sell' ? '低於' : '高於'}觸發價，請改用市價單`);
+  P().orders.push(o); savePaper();
+  checkOrders(sym);
+  return P().orders.includes(o) ? `已掛單：${orderText(o)}` : `限價單已立即成交`;
+}
 const orderHit = (o, px) => (o.type === 'limit' ? (o.side === 'buy' ? px <= o.price : px >= o.price) : (o.side === 'buy' ? px >= o.price : px <= o.price));
-const orderText = o => `${o.type === 'limit' ? '限價' : '停損 / 觸價'}${sideText(o.side)} ${o.sym} ${o.qty} @ ${fmt(o.price, o.sym)}`;
+const orderKind = o => (o.type === 'limit' ? '限價' : '停損 / 觸價') + (o.mode === 'margin' ? `${o.side === 'buy' ? '做多' : '做空'}（${o.lev}x）` : sideText(o.side));
+const orderText = o => `${orderKind(o)} ${o.sym} ${o.qty} @ ${fmt(o.price, o.sym)}`;
 function checkOrders(sym) {
   const p = P(); if (!p || !p.orders.length) return;
   const t = state.tickers[sym]; if (!t || !tradable(sym)) return;
@@ -1054,7 +1138,7 @@ function checkOrders(sym) {
     try {
       // 限價單以「現價與限價較有利者」成交；停損 / 觸價單以現價成交
       const px = o.type === 'limit' ? (o.side === 'buy' ? Math.min(t.price, o.price) : Math.max(t.price, o.price)) : t.price;
-      fill(sym, o.side, o.qty, px, o.type);
+      if (o.mode === 'margin') fillMargin(sym, sideDir(o.side), o.qty, px, o.type, o.lev); else fill(sym, o.side, o.qty, px, o.type);
       notify(`✅ 模擬交易成交`, `${orderText(o)} 已成交，成交價 ${fmt(px, sym)} ${pairLabel(sym)}`);
     } catch (e) { notify('⚠️ 掛單已取消', `${orderText(o)}：${e.message}`); }
   }
@@ -1068,13 +1152,20 @@ function paperTotals() {
     const px = state.tickers[sym]?.price; if (px == null) { ok = false; continue; }
     mv += pos.qty * px * usdFx(sym); unreal += (px - pos.cost) * pos.qty * usdFx(sym);
   }
+  for (const [sym, pos] of Object.entries(p.margin || {})) { // 合約倉位價值 = 保證金 + 未實現損益（最多賠光保證金）
+    const px = state.tickers[sym]?.price; if (px == null) { ok = false; mv += pos.margin; continue; }
+    const pl = Math.max(-pos.margin, mPnl(sym, pos, px));
+    mv += pos.margin + pl; unreal += pl;
+  }
   const equity = p.cash + mv;
   return { mv, unreal, equity, pl: equity - p.initial, ok };
 }
 let paperTab = 'pos';
+const tradeKind = t => (t.mode !== 'margin' ? sideText(t.side)
+  : t.act === 'liq' ? `💥 強平${dirText(t.dir)}單 ${t.lev}x` : `${t.act === 'open' ? '開' : '平'}${dirText(t.dir)} <span class="lev">${t.lev}x</span>`);
 function renderHoldings() { // 名稱沿用舊版，實際畫的是模擬交易帳戶
   ensurePaper();
-  const p = P(), T = paperTotals(), f = rate();
+  const p = P(), T = paperTotals(), f = rate(), ms = Object.entries(p.margin || {});
   $('#pa-equity').textContent = money(T.equity, f);
   $('#pa-cash').textContent = money(p.cash, f);
   $('#pa-mv').textContent = money(T.mv, f);
@@ -1093,10 +1184,24 @@ function renderHoldings() { // 名稱沿用舊版，實際畫的是模擬交易�
       <td class="${cl(r.pl)}">${money(r.pl, fx(r.sym))} <span class="muted">(${pct(r.plPct)})</span></td>
       <td>${T.equity ? ((r.val || 0) * usdFx(r.sym) / T.equity * 100).toFixed(1) + '%' : '—'}</td>
       <td class="act"><button class="mini buy" data-quick="buy" data-sym="${r.sym}">買</button><button class="mini sell" data-quick="sell" data-sym="${r.sym}">賣</button></td></tr>`).join('')
-    : '<tr><td colspan="8" class="muted center">目前沒有持倉。在上方輸入商品與數量，按「買進」開始模擬交易</td></tr>';
+    : `<tr><td colspan="8" class="muted center">${ms.length ? '沒有現貨持倉' : '目前沒有持倉。在上方輸入商品與數量，按「買進」開始模擬交易；切到「合約」可以槓桿做多 / 做空'}</td></tr>`;
+  // 合約 / 信用交易持倉
+  $('#mpos-box').hidden = !ms.length;
+  $('#mpos-table tbody').innerHTML = ms.map(([sym, pos]) => {
+    const px = state.tickers[sym]?.price, liq = liqPrice(sym, pos);
+    const pl = px != null ? Math.max(-pos.margin, mPnl(sym, pos, px)) : null, roe = pl != null ? pl / pos.margin * 100 : null;
+    const near = px != null && liq != null && Math.abs(px - liq) / px < 0.05;
+    return `<tr>
+      <td><b>${sym}</b></td><td class="${pos.dir === 'long' ? 'up' : 'down'}">${pos.dir === 'long' ? '做多' : '做空'} <span class="lev">${pos.lev}x</span></td>
+      <td>${+pos.qty.toFixed(6)}</td><td>${fmt(pos.entry, sym)}</td><td>${fmt(px, sym)}</td>
+      <td class="${near ? 'down liq-near' : 'muted'}">${liq == null ? '—' : fmt(liq, sym)}${near ? ' ⚠' : ''}</td>
+      <td>${money(pos.margin, rate())}</td>
+      <td class="${cl(pl)}">${money(pl, rate())} <span class="muted">(${pct(roe)})</span></td>
+      <td class="act"><button class="mini" data-mquick="${sym}">加減倉</button><button class="mini sell" data-mclose="${sym}">平倉</button></td></tr>`;
+  }).join('');
   // 委託中
   $('#ord-table tbody').innerHTML = p.orders.length ? p.orders.map(o => `<tr>
-      <td><b>${o.sym}</b></td><td class="${o.side === 'buy' ? 'up' : 'down'}">${o.type === 'limit' ? '限價' : '停損 / 觸價'}${sideText(o.side)}</td>
+      <td><b>${o.sym}</b></td><td class="${o.side === 'buy' ? 'up' : 'down'}">${orderKind(o)}</td>
       <td>${o.qty}</td><td>${fmt(o.price, o.sym)}</td><td>${fmt(state.tickers[o.sym]?.price, o.sym)}</td>
       <td class="muted">${new Date(o.created).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
       <td><button class="x" data-cancel="${o.id}" title="取消">✕</button></td></tr>`).join('')
@@ -1104,7 +1209,7 @@ function renderHoldings() { // 名稱沿用舊版，實際畫的是模擬交易�
   // 成交紀錄
   $('#trade-table tbody').innerHTML = p.trades.length ? p.trades.slice(0, 200).map(t => `<tr>
       <td class="muted">${new Date(t.t).toLocaleString('zh-TW', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
-      <td><b>${t.sym}</b></td><td class="${t.side === 'buy' ? 'up' : 'down'}">${sideText(t.side)}${t.type !== 'market' ? `<span class="muted">（${t.type === 'limit' ? '限價' : '停損'}）</span>` : ''}</td>
+      <td><b>${t.sym}</b></td><td class="${t.act === 'liq' ? 'down' : t.side === 'buy' ? 'up' : 'down'}">${tradeKind(t)}${t.type !== 'market' && t.type !== 'liq' ? `<span class="muted">（${t.type === 'limit' ? '限價' : '停損'}）</span>` : ''}</td>
       <td>${+t.qty.toFixed(6)}</td><td>${fmt(t.price, t.sym)}</td><td>${money(t.fee, rate())}</td>
       <td class="${cl(t.realized)}">${t.realized == null ? '—' : money(t.realized, rate())}</td></tr>`).join('')
     : '<tr><td colspan="7" class="muted center">還沒有成交紀錄</td></tr>';
@@ -1124,15 +1229,40 @@ $('#ord-table').addEventListener('click', e => {
 });
 
 /* ---------- 下單 ---------- */
-let ordSide = 'buy';
+let ordSide = 'buy', ordMode = 'spot';
+function ordSym() { const v = $('#ord-sym').value.trim().toUpperCase(); return state.watch.find(s => s === v) || null; }
+// 合約模式下，反方向的單是「平倉」
+function marginLabel(side, sym = ordSym()) {
+  const pos = sym && P().margin[sym], dir = sideDir(side);
+  return pos && pos.dir !== dir ? `平${dirText(pos.dir)}` : side === 'buy' ? '做多' : '做空';
+}
 function setSide(side) {
   ordSide = side;
-  document.querySelectorAll('#ord-side button').forEach(b => b.classList.toggle('on', b.dataset.side === side));
-  $('#ord-submit').textContent = sideText(side);
+  document.querySelectorAll('#ord-side button').forEach(b => {
+    b.classList.toggle('on', b.dataset.side === side);
+    b.textContent = ordMode === 'margin' ? (b.dataset.side === 'buy' ? '做多' : '做空') : sideText(b.dataset.side);
+  });
+  $('#ord-submit').textContent = ordMode === 'margin' ? marginLabel(side) : sideText(side);
   $('#ord-submit').className = side === 'buy' ? 'primary' : 'danger';
   updateEstimate();
 }
-function ordSym() { const v = $('#ord-sym').value.trim().toUpperCase(); return state.watch.find(s => s === v) || null; }
+function setMode(mode) {
+  ordMode = mode;
+  document.querySelectorAll('#ord-mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  $('#ord-lev').hidden = mode !== 'margin';
+  syncLev(); setSide(ordSide);
+}
+// 槓桿選項依商品而定：加密貨幣 1–100 倍、美股 1–2 倍
+function syncLev() {
+  const sel = $('#ord-lev'), sym = ordSym(), opts = sym ? LEV_OPTS(sym) : [1, 2, 3, 5, 10, 20, 50, 100];
+  const cur = +sel.value || 10, key = opts.join();
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.innerHTML = opts.map(v => `<option value="${v}">${v}x</option>`).join('');
+    sel.value = opts.includes(cur) ? cur : opts.filter(v => v <= cur).at(-1) || opts[0];
+  }
+}
+const ordLev = () => +$('#ord-lev').value || 1;
 function syncOrdType() {
   const type = $('#ord-type').value;
   $('#ord-price').hidden = type === 'market';
@@ -1141,9 +1271,11 @@ function syncOrdType() {
 }
 function updateEstimate() {
   const el = $('#ord-est'), sym = ordSym(), qty = parseFloat($('#ord-qty').value);
-  if (!sym) { el.textContent = '輸入代號，或在圖表上方按「模擬買進 / 模擬賣出」'; return; }
+  if (ordMode === 'margin') { syncLev(); $('#ord-submit').textContent = marginLabel(ordSide, sym); }
+  if (!sym) { el.textContent = ordMode === 'margin' ? '合約模式：選方向與槓桿後下單。加密貨幣最高 100 倍、美股最高 2 倍；價格碰到強平價會強制平倉' : '輸入代號，或在圖表上方按「模擬買進 / 模擬賣出」'; return; }
   const t = state.tickers[sym], type = $('#ord-type').value;
   const px = type === 'market' ? t?.price : parseFloat($('#ord-price').value) / fx(sym);
+  if (ordMode === 'margin') { el.textContent = marginEstimate(sym, t, px, qty); return; }
   const hold = P().positions[sym]?.qty || 0;
   let txt = `現價 ${fmt(t?.price, sym)} ${pairLabel(sym)} · 持有 ${+hold.toFixed(6)}`;
   if (qty > 0 && px > 0) {
@@ -1153,7 +1285,26 @@ function updateEstimate() {
   if (isStock(sym) && !tradable(sym)) txt += ' · 美股非正規交易時段，市價單無法成交';
   el.textContent = txt;
 }
+function marginEstimate(sym, t, px, qty) {
+  if (isTW(sym)) return '台股暫不支援合約 / 信用交易模擬，請切回現貨';
+  const pos = P().margin[sym], dir = sideDir(ordSide), lev = ordLev();
+  let txt = `現價 ${fmt(t?.price, sym)} ${pairLabel(sym)}`;
+  if (pos) txt += ` · 目前${dirText(pos.dir)}單 ${+pos.qty.toFixed(6)}（${pos.lev}x，強平價 ${fmt(liqPrice(sym, pos), sym)}）`;
+  if (qty > 0 && px > 0) {
+    const n = qty * px * usdFx(sym), fee = n * mFeeRate(sym);
+    if (pos && pos.dir !== dir) txt += ` · 平倉後預估損益 ${money(Math.max(-pos.margin, mPnl(sym, pos, px)) * Math.min(1, qty / pos.qty) - fee, rate())}`;
+    else {
+      const sim = pos ? { dir, qty: pos.qty + qty, entry: (pos.entry * pos.qty + px * qty) / (pos.qty + qty), margin: pos.margin + n / lev }
+        : { dir, qty, entry: px, margin: n / lev };
+      txt += ` · 倉位價值 ${money(n, rate())}、保證金 ${money(n / lev, rate())}、手續費 ${money(fee, rate())} · 預估強平價 ${fmt(liqPrice(sym, sim), sym) || '—'}`;
+    }
+  }
+  if (isStock(sym) && !tradable(sym)) txt += ' · 美股非正規交易時段，市價單無法成交';
+  return txt;
+}
 ['#ord-qty', '#ord-price', '#ord-sym'].forEach(id => $(id).addEventListener('input', updateEstimate));
+$('#ord-lev').addEventListener('change', updateEstimate);
+$('#ord-mode').addEventListener('click', e => { const b = e.target.closest('button[data-mode]'); if (b) setMode(b.dataset.mode); });
 $('#ord-type').addEventListener('change', syncOrdType);
 $('#ord-side').addEventListener('click', e => { const b = e.target.closest('button[data-side]'); if (b) setSide(b.dataset.side); });
 $('#ord-pct').addEventListener('click', e => {
@@ -1162,20 +1313,36 @@ $('#ord-pct').addEventListener('click', e => {
   const k = +b.dataset.pct / 100, type = $('#ord-type').value;
   const px = type === 'market' ? state.tickers[sym]?.price : parseFloat($('#ord-price').value) / fx(sym);
   let q;
-  if (ordSide === 'sell') q = (P().positions[sym]?.qty || 0) * k;
+  const mpos = P().margin[sym];
+  if (ordMode === 'margin') {
+    if (mpos && mpos.dir !== sideDir(ordSide)) q = mpos.qty * k;
+    else { if (!(px > 0)) return; q = (P().cash * k) / (px * usdFx(sym) * (1 / ordLev() + mFeeRate(sym))); }
+  } else if (ordSide === 'sell') q = (P().positions[sym]?.qty || 0) * k;
   else { if (!(px > 0)) return; q = (P().cash * k) / (px * usdFx(sym) * (1 + feeRate(sym, 'buy'))); }
   $('#ord-qty').value = roundQty(sym, q) || '';
   updateEstimate();
 });
 // 從圖表或持倉快速帶入商品
-function quickOrder(sym, side) {
-  $('#ord-sym').value = sym; setSide(side);
+function quickOrder(sym, side, mode = 'spot') {
+  $('#ord-sym').value = sym; setMode(mode); setSide(side);
   $('#ord-type').value = 'market'; syncOrdType();
-  if (side === 'sell') $('#ord-qty').value = P().positions[sym]?.qty || '';
+  if (mode === 'spot' && side === 'sell') $('#ord-qty').value = P().positions[sym]?.qty || '';
+  if (mode === 'margin') { const m = P().margin[sym]; $('#ord-qty').value = ''; if (m) { $('#ord-lev').value = LEV_OPTS(sym).includes(m.lev) ? m.lev : $('#ord-lev').value; } }
   $('#portfolio-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
   updateEstimate(); setTimeout(() => $('#ord-qty').focus({ preventScroll: true }), 400);
 }
 $('#pos-table').addEventListener('click', e => { const b = e.target.closest('[data-quick]'); if (b) quickOrder(b.dataset.sym, b.dataset.quick); });
+$('#mpos-table').addEventListener('click', e => {
+  const q = e.target.closest('[data-mquick]'), c = e.target.closest('[data-mclose]');
+  if (q) { const pos = P().margin[q.dataset.mquick]; if (pos) quickOrder(q.dataset.mquick, pos.dir === 'long' ? 'buy' : 'sell', 'margin'); }
+  if (c) {
+    const sym = c.dataset.mclose, pos = P().margin[sym]; if (!pos) return;
+    if (!confirm(`以市價平掉 ${sym} ${dirText(pos.dir)}單 ${+pos.qty.toFixed(6)}？`)) return;
+    const msg = $('#ord-msg');
+    try { msg.className = 'note ok'; msg.textContent = '✓ ' + placeOrder({ sym, side: pos.dir === 'long' ? 'sell' : 'buy', type: 'market', qty: pos.qty, mode: 'margin', lev: pos.lev }); renderHoldings(); }
+    catch (err) { msg.className = 'note err'; msg.textContent = err.message; }
+  }
+});
 $('#detail-buy').addEventListener('click', () => state.selected && quickOrder(state.selected, 'buy'));
 $('#detail-sell').addEventListener('click', () => state.selected && quickOrder(state.selected, 'sell'));
 $('#order-form').addEventListener('submit', async e => {
@@ -1187,7 +1354,7 @@ $('#order-form').addEventListener('submit', async e => {
   $('#ord-sym').value = sym;
   try {
     const type = $('#ord-type').value;
-    const res = placeOrder({ sym, side: ordSide, type, qty: parseFloat($('#ord-qty').value), price: parseFloat($('#ord-price').value) / fx(sym) });
+    const res = placeOrder({ sym, side: ordSide, type, qty: parseFloat($('#ord-qty').value), price: parseFloat($('#ord-price').value) / fx(sym), mode: ordMode, lev: ordLev() });
     msg.className = 'note ok'; msg.textContent = '✓ ' + res;
     $('#ord-qty').value = '';
     renderHoldings();
@@ -1198,7 +1365,7 @@ $('#order-form').addEventListener('submit', async e => {
 $('#paper-settings').addEventListener('click', () => {
   const p = P(), f = p.fees;
   $('#ps-initial').value = Math.round(p.initial); $('#ps-crypto').value = f.crypto; $('#ps-us').value = f.us;
-  $('#ps-twbuy').value = f.twBuy; $('#ps-twsell').value = f.twSell;
+  $('#ps-twbuy').value = f.twBuy; $('#ps-twsell').value = f.twSell; $('#ps-fut').value = f.fut ?? PAPER_FEES.fut;
   $('#paper-modal').hidden = false;
 });
 $('#paper-close').addEventListener('click', () => ($('#paper-modal').hidden = true));
@@ -1206,7 +1373,7 @@ $('#paper-modal').addEventListener('click', e => { if (e.target.id === 'paper-mo
 $('#paper-form').addEventListener('submit', e => {
   e.preventDefault();
   const num = id => Math.max(0, parseFloat($(id).value) || 0);
-  P().fees = { crypto: num('#ps-crypto'), us: num('#ps-us'), twBuy: num('#ps-twbuy'), twSell: num('#ps-twsell') };
+  P().fees = { crypto: num('#ps-crypto'), us: num('#ps-us'), twBuy: num('#ps-twbuy'), twSell: num('#ps-twsell'), fut: num('#ps-fut') };
   savePaper(); $('#paper-modal').hidden = true; renderHoldings();
 });
 $('#paper-reset').addEventListener('click', () => {
@@ -1455,7 +1622,7 @@ function connectWS() {
       onPrice(sym);
       scheduleAlertsRender();
       if (sym === state.selected) renderDetailPrice();
-      if (P()?.positions[sym] || P()?.orders.some(o => o.sym === sym)) scheduleHoldings();
+      if (inPaper(sym)) scheduleHoldings();
     } else if (data.e === 'kline' && data.s === state.selected + QUOTE && data.k.i === state.tf) {
       const k = data.k, bar = { t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v };
       const c = state.candles;
