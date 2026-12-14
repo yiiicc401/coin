@@ -13,3 +13,5 @@ crons = ["* * * * *"]
 
 [vars]
 SITE_URL = "https://yiiicc401.github.io/coin/"
+# 可以呼叫美股資料代理（/api/...）的網站
+ALLOWED_ORIGINS = "https://yiiicc401.github.io"

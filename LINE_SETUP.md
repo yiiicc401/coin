@@ -101,7 +101,28 @@ LINE 小幫手要用它讀寫你們在 Firebase 的資料。
 ## 限制與注意事項
 
 - **約 1 分鐘延遲**：小幫手每分鐘檢查一次，不是逐筆即時。網頁開著時，網頁上的通知仍是即時的。
-- **美股**需要在網站右上角「美股金鑰」設定 **Finnhub** 金鑰，小幫手才查得到美股價格；台股每 30 分鐘查一次收盤價。
+- **美股**價格使用網站的 `FINNHUB_API_KEY`（見下方「美股資料」）；台股每 30 分鐘查一次收盤價。
 - **免費額度**：LINE 每月 200 則推播；Firebase 每天 5 萬次讀取，大約夠 **15 位**綁定 LINE 的使用者；Cloudflare 免費方案每次排程最多 50 個外部請求，大約夠 **10 位**使用者。超過時需要升級方案。
 - 網頁和小幫手剛好同時修改同一個帳號時，小幫手會讓步、下一分鐘再檢查，不會蓋掉你的操作。
 - 模擬交易規則與網頁相同：限價單以現價與限價較有利者成交、停損單以現價成交，美股只在正規交易時段成交。
+
+---
+
+## 美股資料（網站提供，使用者不用金鑰）
+
+網站的美股報價與 K 線由 LINE 小幫手（同一個 Cloudflare Worker）代查，金鑰只存在伺服器端。
+
+1. 到 <https://finnhub.io/register> 免費註冊 → Dashboard 複製 **API Key**。
+2. 到 <https://twelvedata.com/register> 免費註冊 → **API Keys** 複製。
+3. GitHub → Settings → Secrets and variables → Actions → New repository secret，新增：
+
+| Name | Secret |
+|---|---|
+| `FINNHUB_API_KEY` | Finnhub 的 API Key |
+| `TWELVEDATA_API_KEY` | Twelve Data 的 API Key |
+
+4. Actions →「部署 LINE 通知小幫手」→ Run workflow。
+5. 打開小幫手網址（不加 `/webhook`），確認兩項都是 ✅。
+6. `line-config.js` 裡的 `window.API_BASE` 要是小幫手的網址（例如 `https://coin-line-bot.xxx.workers.dev`）。
+
+免費額度是**所有使用者共用**：Finnhub 每分鐘 60 次（報價暫存 10 秒）、Twelve Data 每分鐘 8 次 / 每天 800 次（日線暫存 30 分鐘、小時線 5 分鐘）。使用者多、看的美股種類很多時可能偶爾讀不到，稍後會自動恢復。

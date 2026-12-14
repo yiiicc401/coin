@@ -17,6 +17,7 @@ export default {
     env = clean(env);
     const url = new URL(req.url);
     if (url.pathname === '/webhook' && req.method === 'POST') return handleWebhook(req, env);
+    if (url.pathname.startsWith('/api/')) return handleApi(req, env, url);
     return new Response(diagnose(env), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   },
   async scheduled(event, env, ctx) {
@@ -25,11 +26,82 @@ export default {
   },
 };
 
+/* ================= 美股資料代理 =================
+   網站不用再請使用者輸入金鑰：由這裡帶上存在 Cloudflare 的金鑰去查 Finnhub / Twelve Data，
+   並把結果暫存一小段時間，讓所有使用者共用，避免用光免費額度。 */
+const API_ROUTES = {
+  // 路徑: [上游, 允許的參數, 暫存秒數(依參數決定)]
+  '/api/fh/quote': ['fh', '/quote', ['symbol'], () => 10],
+  '/api/fh/stock/market-status': ['fh', '/stock/market-status', ['exchange'], () => 60],
+  '/api/td/time_series': ['td', '/time_series', ['symbol', 'interval', 'outputsize', 'timezone', 'order'], q => (q.get('interval') === '1day' ? 1800 : 300)],
+  '/api/td/quote': ['td', '/quote', ['symbol'], () => 60],
+  '/api/td/symbol_search': ['td', '/symbol_search', ['symbol', 'outputsize'], () => 6 * 3600],
+};
+const apiCache = new Map(), apiInflight = new Map();
+function corsOrigin(req, env) {
+  const o = req.headers.get('origin');
+  if (!o) return null;
+  const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean);
+  return allowed.includes(o) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o) ? o : false;
+}
+const apiJson = (body, status, origin, ttl = 0) => new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+  status,
+  headers: {
+    'content-type': 'application/json; charset=utf-8',
+    ...(origin ? { 'access-control-allow-origin': origin, vary: 'Origin' } : {}),
+    'cache-control': ttl ? `public, max-age=${Math.min(ttl, 300)}` : 'no-store',
+  },
+});
+export async function handleApi(req, env, url) {
+  const origin = corsOrigin(req, env);
+  if (origin === false) return apiJson({ error: 'origin not allowed' }, 403, null);
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-origin': origin || '*', 'access-control-allow-methods': 'GET', 'access-control-max-age': '86400' } });
+  if (req.method !== 'GET') return apiJson({ error: 'method not allowed' }, 405, origin);
+  const route = API_ROUTES[url.pathname];
+  if (!route) return apiJson({ error: 'not found' }, 404, origin);
+  const [up, path, params, ttlOf] = route;
+  const key = up === 'fh' ? env.FINNHUB_API_KEY : env.TWELVEDATA_API_KEY;
+  if (!key) return apiJson({ error: `美股資料服務尚未設定 ${up === 'fh' ? 'FINNHUB_API_KEY' : 'TWELVEDATA_API_KEY'}` }, 503, origin);
+  const q = new URLSearchParams();
+  for (const k of params) { const v = url.searchParams.get(k); if (v != null && v.length <= 200) q.set(k, v); }
+  if (up === 'td' && path === '/time_series' && !/^(1day|1h)$/.test(q.get('interval') || '')) return apiJson({ error: 'bad interval' }, 400, origin);
+  const ttl = ttlOf(q), ck = `${up}${path}?${q}`;
+  const hit = apiCache.get(ck);
+  if (hit && Date.now() - hit.t < ttl * 1000) return apiJson(hit.body, hit.status, origin, ttl);
+  let p = apiInflight.get(ck);
+  if (!p) {
+    p = (async () => {
+      const base = up === 'fh' ? FH : 'https://api.twelvedata.com';
+      const auth = up === 'fh' ? `token=${encodeURIComponent(key)}` : `apikey=${encodeURIComponent(key)}`;
+      const r = await fetch(`${base}${path}?${q}${q.toString() ? '&' : ''}${auth}`);
+      const body = await r.text();
+      // Twelve Data 額度用完時 HTTP 也是 200，內容是 {status:'error'}：不暫存
+      const ok = r.ok && !/"status"\s*:\s*"error"/.test(body.slice(0, 200));
+      const out = { t: Date.now(), status: r.status, body };
+      if (ok) {
+        apiCache.set(ck, out);
+        if (apiCache.size > 800) apiCache.delete(apiCache.keys().next().value);
+      }
+      return out;
+    })().finally(() => apiInflight.delete(ck));
+    apiInflight.set(ck, p);
+  }
+  try {
+    const out = await p;
+    return apiJson(out.body, out.status, origin, out.status === 200 ? ttl : 0);
+  } catch (e) {
+    if (hit) return apiJson(hit.body, hit.status, origin, 5); // 上游暫時失敗時用舊資料
+    return apiJson({ error: 'upstream error' }, 502, origin);
+  }
+}
+
 /* ================= 工具 ================= */
 // 去掉貼上密碼時常見的前後空白 / 換行
 const clean = env => ({ ...env,
   LINE_CHANNEL_SECRET: (env.LINE_CHANNEL_SECRET || '').trim(),
   LINE_CHANNEL_ACCESS_TOKEN: (env.LINE_CHANNEL_ACCESS_TOKEN || '').trim(),
+  FINNHUB_API_KEY: (env.FINNHUB_API_KEY || '').trim(),
+  TWELVEDATA_API_KEY: (env.TWELVEDATA_API_KEY || '').trim(),
   FIREBASE_SERVICE_ACCOUNT: (env.FIREBASE_SERVICE_ACCOUNT || '').trim(),
 });
 // 首頁顯示設定檢查結果（只顯示有沒有設定與長度，不會顯示密碼內容）
@@ -43,6 +115,8 @@ export function diagnose(env) {
     `LINE_CHANNEL_SECRET：${!sec ? '❌ 未設定' : /^[0-9a-f]{32}$/.test(sec) ? '✅ 格式正確（32 碼）' : `❌ 格式不對（目前 ${sec.length} 個字元，應為 32 個 0-9、a-f 的字元，請確認複製的是 Channel secret）`}`,
     `LINE_CHANNEL_ACCESS_TOKEN：${!tok ? '❌ 未設定' : tok.length > 100 ? `✅ 已設定（${tok.length} 個字元）` : `❌ 太短（${tok.length} 個字元），請確認是 long-lived Channel access token`}`,
     `FIREBASE_SERVICE_ACCOUNT：${fb}`,
+    `FINNHUB_API_KEY（美股即時報價）：${env.FINNHUB_API_KEY ? '✅ 已設定' : '❌ 未設定'}`,
+    `TWELVEDATA_API_KEY（美股 K 線）：${env.TWELVEDATA_API_KEY ? '✅ 已設定' : '❌ 未設定'}`,
   ].join('\n');
 }
 const te = new TextEncoder();
@@ -243,7 +317,7 @@ async function statusText(env, lineUserId) {
   const alerts = (d.alerts || []).filter(a => a.active), p = d.paper, orders = p?.orders || [];
   const syms = new Set([...alerts.map(a => a.sym), ...orders.map(o => o.sym), ...Object.keys(p?.positions || {}), ...Object.keys(p?.margin || {})]);
   const ctx = { cur: d.cur || 'TWD', src: d.src || {}, twd: await book.twd() };
-  const px = await book.prices([...syms], ctx.src, d.fhKey);
+  const px = await book.prices([...syms], ctx.src, env.FINNHUB_API_KEY || d.fhKey);
   const out = [];
   out.push(`🔔 監控中的價格通知（${alerts.length}）`);
   for (const a of alerts) out.push(`・${a.sym} ${alertText(a, ctx)}｜現價 ${fmtP(px[a.sym]?.price, a.sym, ctx)}`);
@@ -467,7 +541,8 @@ export async function checkUser(env, link, book, twd, now) {
   const p = d.paper && typeof d.paper === 'object' ? d.paper : null;
   if (p) { p.orders ||= []; p.margin ||= {}; }
   const syms = [...new Set([...alerts.filter(a => a.active).map(a => a.sym), ...(p?.orders || []).map(o => o.sym), ...Object.keys(p?.margin || {})])];
-  const px = syms.length ? await book.prices(syms, ctx.src, d.fhKey) : {};
+  const fhKey = env.FINNHUB_API_KEY || d.fhKey;
+  const px = syms.length ? await book.prices(syms, ctx.src, fhKey) : {};
   let changed = false;
   const extra = [];
 
@@ -482,7 +557,7 @@ export async function checkUser(env, link, book, twd, now) {
     for (const o of [...p.orders]) {
       const t = px[o.sym];
       if (!t || !orderHit(o, t.price)) continue;
-      if (srcType(ctx.src, o.sym) === 'stock' && !(await book.usOpen(d.fhKey))) continue;
+      if (srcType(ctx.src, o.sym) === 'stock' && !(await book.usOpen(fhKey))) continue;
       p.orders = p.orders.filter(x => x !== o); changed = true;
       try {
         const fillPx = o.type === 'limit' ? (o.side === 'buy' ? Math.min(t.price, o.price) : Math.max(t.price, o.price)) : t.price;
@@ -495,7 +570,7 @@ export async function checkUser(env, link, book, twd, now) {
   for (const [sym, pos] of Object.entries(p?.margin || {})) {
     const t = px[sym], liq = liqPrice(ctx, sym, pos);
     if (!t || liq == null || (pos.dir === 'long' ? t.price > liq : t.price < liq)) continue;
-    if (isStockS(ctx, sym) && !(await book.usOpen(d.fhKey))) continue;
+    if (isStockS(ctx, sym) && !(await book.usOpen(fhKey))) continue;
     delete p.margin[sym]; p.realized = (p.realized || 0) - pos.margin; changed = true;
     p.trades.unshift({ id: tradeId(now), t: now, sym, side: pos.dir === 'long' ? 'sell' : 'buy', qty: pos.qty, price: t.price, fee: 0, realized: -pos.margin, type: 'liq', mode: 'margin', act: 'liq', dir: pos.dir, lev: pos.lev, liq, by: 'line-bot' });
   }
