@@ -17,9 +17,13 @@ const ALIAS = {
 // 美股：Twelve Data（需免費 API 金鑰，免費方案每分鐘 8 次、每天 800 次）
 const TD = 'https://api.twelvedata.com';
 const TD_PER_MIN = 8;
+// 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
+const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
+// 台股名稱同時有美股 ADR 時，搜尋建議一併列出
+const ADR_HINT = { '台積電': 'TSM', '日月光投控': 'ASX', '聯電': 'UMC', '中華電': 'CHT' };
 const STOCK_ALIAS = {
-  '台積電': 'TSM', '輝達': 'NVDA', '英偉達': 'NVDA', '英特爾': 'INTC', '超微': 'AMD', '微軟': 'MSFT', '蘋果': 'AAPL',
-  '特斯拉': 'TSLA', '谷歌': 'GOOGL', '亞馬遜': 'AMZN', '臉書': 'META', '博通': 'AVGO', '美光': 'MU', '高通': 'QCOM',
+  '輝達': 'NVDA', '英偉達': 'NVDA', '英特爾': 'INTC', '超微': 'AMD', '微軟': 'MSFT', '蘋果': 'AAPL',
+  '台積電ADR': 'TSM', '特斯拉': 'TSLA', '谷歌': 'GOOGL', '亞馬遜': 'AMZN', '臉書': 'META', '博通': 'AVGO', '美光': 'MU', '高通': 'QCOM',
   '安謀': 'ARM', '網飛': 'NFLX', '甲骨文': 'ORCL', '超微電腦': 'SMCI', '美超微': 'SMCI', 'Anthropic': 'ANT',
 };
 const DEFAULT_WATCH = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE'];
@@ -71,6 +75,9 @@ async function api(path) {
 const srcType = sym => state.src[sym]?.type || 'binance';
 const isGecko = sym => srcType(sym) === 'gecko';
 const isStock = sym => srcType(sym) === 'stock';
+const isTW = sym => srcType(sym) === 'tw';
+const isEquity = sym => isStock(sym) || isTW(sym); // 依交易日計算的股票
+const twName = sym => state.src[sym]?.name || '';
 const geckoId = sym => state.src[sym]?.id;
 const TF_MS = { '1h': 3600e3, '4h': 14400e3, '1d': 86400e3 };
 
@@ -111,6 +118,7 @@ function toCandles(points, ms, limit) {
 }
 
 async function klines(sym, interval, limit = 300) {
+  if (isTW(sym)) return (await twSeries(sym)).slice(-limit); // 台股只有日線
   if (isStock(sym)) return stockCandles(sym, interval, limit);
   if (isGecko(sym)) {
     const days = { '1h': 14, '4h': 90, '1d': 365 }[interval]; // 90 天內為每小時資料，超過為每日資料
@@ -143,9 +151,60 @@ async function geckoTickers(syms) {
   for (const s of syms) { const d = j[geckoId(s)]; if (d && d.usd != null) setTicker(s, d.usd, d.usd_24h_change ?? 0); }
 }
 async function tickers24h(syms) {
-  const g = syms.filter(isGecko), st = syms.filter(isStock), b = syms.filter(s => srcType(s) === 'binance');
-  const res = await Promise.allSettled([binanceTickers(b), geckoTickers(g), stockTickers(st)]);
+  const g = syms.filter(isGecko), st = syms.filter(isStock), tw = syms.filter(isTW), b = syms.filter(s => srcType(s) === 'binance');
+  const res = await Promise.allSettled([binanceTickers(b), geckoTickers(g), stockTickers(st), twTickers(tw)]);
   if (res.every(r => r.status === 'rejected')) throw res.find(r => r.status === 'rejected').reason;
+}
+
+/* ---------- 台股（FinMind） ---------- */
+async function finmind(params) {
+  const r = await fetch(`${FINMIND}?${new URLSearchParams(params)}`);
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 402 || j.status === 402) throw new Error('台股資料請求太頻繁（每小時上限），請稍後再試');
+  if (!r.ok || (j.status && j.status !== 200)) throw new Error(j.msg || `FinMind HTTP ${r.status}`);
+  return j.data || [];
+}
+// 上市櫃股票與 ETF 清單（快取一天）
+let twListP = null;
+function twList() {
+  if (!twListP) twListP = (async () => {
+    const hit = store.get('twList', null);
+    if (hit && Date.now() - hit.t < 86400e3) return hit.list;
+    const seen = new Set(), list = [];
+    for (const d of await finmind({ dataset: 'TaiwanStockInfo' })) {
+      if (seen.has(d.stock_id) || !/^(twse|tpex)$/.test(d.type)) continue;
+      seen.add(d.stock_id);
+      list.push([d.stock_id, d.stock_name, d.type === 'twse' ? '上市' : '上櫃']);
+    }
+    try { store.set('twList', { t: Date.now(), list }); } catch { /* 空間不足就不快取 */ }
+    return list;
+  })().catch(e => { twListP = null; throw e; });
+  return twListP;
+}
+async function twSearch(q) {
+  const list = await twList(), Q = q.toUpperCase();
+  const score = ([id, name]) => (id === Q || name === q ? 0 : id.startsWith(Q) ? 1 : name.startsWith(q) ? 2 : name.includes(q) ? 3 : 9);
+  return list.map(x => [score(x), x]).filter(([sc]) => sc < 9).sort((a, b) => a[0] - b[0] || a[1][0].localeCompare(b[1][0]))
+    .map(([, [id, name, market]]) => ({ sym: id, name, market }));
+}
+// 日線（約 400 個交易日），快取 30 分鐘；價格為台幣
+async function twSeries(sym) {
+  const key = `tw:${sym}`, hit = store.get(key, null);
+  if (hit && Date.now() - hit.t < 30 * 60_000) return hit.c.map(([t, o, h, l, c]) => ({ t, o, h, l, c, v: 0 }));
+  const start = new Date(Date.now() - 600 * 86400e3).toISOString().slice(0, 10);
+  const rows = await finmind({ dataset: 'TaiwanStockPrice', data_id: sym, start_date: start });
+  const c = rows.filter(d => d.close > 0).map(d => [tdTime(d.date), +d.open, +d.max, +d.min, +d.close]);
+  if (!c.length) throw new Error(`查無 ${sym} 的股價資料`);
+  try { store.set(key, { t: Date.now(), c }); } catch { /* 空間不足就不快取 */ }
+  return c.map(([t, o, h, l, cl]) => ({ t, o, h, l, c: cl, v: 0 }));
+}
+async function twTickers(syms) {
+  const res = await Promise.allSettled(syms.map(async s => {
+    const c = await twSeries(s), last = c.at(-1), prev = c.at(-2);
+    setTicker(s, last.c, prev ? (last.c / prev.c - 1) * 100 : 0);
+  }));
+  const bad = res.find(r => r.status === 'rejected');
+  if (bad && res.every(r => r.status === 'rejected')) throw bad.reason;
 }
 
 /* ---------- 美股（Twelve Data） ---------- */
@@ -366,15 +425,17 @@ function analyze(candles, { fast, slow, horizon }) {
 
 /* ================= 格式化 ================= */
 const rate = () => (state.cur === 'TWD' ? state.twd : 1);
+// 原始價格 → 顯示幣別的倍數：台股原始價格是台幣，其他是美元 / USDT
+const fx = (sym = state.selected) => (isTW(sym) ? (state.cur === 'TWD' ? 1 : 1 / state.twd) : rate());
 const curLabel = () => (state.cur === 'TWD' ? 'TWD' : 'USDT');
-const pairLabel = sym => (state.cur === 'TWD' ? 'TWD' : isStock(sym) ? 'USD' : 'USDT');
-function fmt(p) { // 輸入一律是 USDT，依目前幣別換算後顯示
+const pairLabel = sym => (state.cur === 'TWD' ? 'TWD' : isEquity(sym) ? 'USD' : 'USDT');
+function fmt(p, sym = state.selected) { // 依商品原始幣別換算成目前顯示的幣別
   if (p == null || !isFinite(p)) return '—';
-  p *= rate();
+  p *= fx(sym);
   const d = p >= 100 ? 2 : p >= 1 ? 4 : p >= 0.01 ? 5 : 8;
   return p.toLocaleString('en-US', { minimumFractionDigits: Math.min(d, 2), maximumFractionDigits: d });
 }
-const money = v => (v == null || !isFinite(v) ? '—' : (v * rate()).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+const money = (v, f = 1) => (v == null || !isFinite(v) ? '—' : (v * f).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const pct = v => (v == null || !isFinite(v) ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%');
 const cl = v => (v > 0 ? 'up' : v < 0 ? 'down' : 'muted');
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -387,8 +448,8 @@ function renderWatch() {
   tb.innerHTML = state.watch.map(sym => {
     const t = state.tickers[sym] || {};
     return `<tr data-sym="${sym}" class="${sym === state.selected ? 'sel' : ''}">
-      <td><b>${sym}</b>${isGecko(sym) ? ' <span class="tag" title="資料來自 CoinGecko，約每分鐘更新">CG</span>' : isStock(sym) ? ' <span class="tag tag-stock" title="美股，資料來自 Twelve Data">美股</span>' : ''}</td>
-      <td class="px">${fmt(t.price)}</td>
+      <td><b>${sym}</b>${isTW(sym) ? ` <span class="tw-name">${esc(twName(sym))}</span> <span class="tag tag-tw" title="台股日線，資料來自 FinMind">台股</span>` : isGecko(sym) ? ' <span class="tag" title="資料來自 CoinGecko，約每分鐘更新">CG</span>' : isStock(sym) ? ' <span class="tag tag-stock" title="美股，資料來自 Twelve Data">美股</span>' : ''}</td>
+      <td class="px">${fmt(t.price, sym)}</td>
       <td class="${cl(t.change)}">${pct(t.change)}</td>
       <td>${badge(state.longSignal[sym])}</td>
       <td><button class="x" data-del="${sym}" title="移除">✕</button></td></tr>`;
@@ -399,7 +460,7 @@ function updateWatchRow(sym, prev) {
   if (!tr || !state.tickers[sym]) return;
   const t = state.tickers[sym];
   const px = tr.children[1];
-  px.textContent = fmt(t.price);
+  px.textContent = fmt(t.price, sym);
   if (prev != null && prev !== t.price) {
     px.classList.remove('flash-up', 'flash-down'); void px.offsetWidth;
     px.classList.add(t.price > prev ? 'flash-up' : 'flash-down');
@@ -426,11 +487,12 @@ async function addSymbol(input, pick) {
   const raw = input.trim();
   if (!raw && !pick) return null;
   if (!state.binanceSet) await loadBinanceSymbols();
-  if (!pick) pick = await resolveSymbol(raw);
-  if (!pick) { alert(`找不到「${raw}」。請輸入代號或英文名稱（例如 BTC、bitcoin、NVDA、台積電），並從下拉建議中選擇。`); return null; }
-  const sym = pick.sym, src = pick.type === 'binance' ? null : pick.type === 'stock' ? { type: 'stock' } : { type: 'gecko', id: pick.id };
+  if (!pick) { try { pick = await resolveSymbol(raw); } catch (e) { alert(e.message); return null; } }
+  if (!pick) { alert(`找不到「${raw}」。請輸入代號或名稱（例如 BTC、bitcoin、NVDA、2330、台積電），並從下拉建議中選擇。`); return null; }
+  const sym = pick.sym, src = pick.type === 'binance' ? null : pick.type === 'stock' ? { type: 'stock' }
+    : pick.type === 'tw' ? { type: 'tw', name: pick.name || '' } : { type: 'gecko', id: pick.id };
   if (state.watch.includes(sym)) {
-    if (JSON.stringify(state.src[sym] || null) !== JSON.stringify(src)) { alert(`清單裡已經有代號 ${sym}（不同的商品），同代號只能加入一個。`); return null; }
+    if (srcType(sym) !== (src?.type || 'binance') || (src?.id && src.id !== geckoId(sym))) { alert(`清單裡已經有代號 ${sym}（不同的商品），同代號只能加入一個。`); return null; }
     return sym;
   }
   if (src?.type === 'stock' && !state.tdKey && !askKey(`${sym} 是美股。`)) return null;
@@ -451,6 +513,14 @@ async function addSymbol(input, pick) {
 }
 async function resolveSymbol(raw) {
   if (STOCK_ALIAS[raw]) return { sym: STOCK_ALIAS[raw], type: 'stock' };
+  // 台股：輸入股票代號（例如 2330、00878）或完整中文名稱（例如 台積電）
+  const twq = raw.replace(/\.(TW|TWO)$/i, '').replace(/\s+/g, '');
+  if (/^\d{4,6}[A-Z]?$/i.test(twq) || /[\u4e00-\u9fff]/.test(twq)) {
+    try {
+      const hit = (await twSearch(twq)).find(d => d.sym === twq.toUpperCase() || d.name === twq);
+      if (hit) return { sym: hit.sym, type: 'tw', name: hit.name };
+    } catch (e) { if (/^\d/.test(twq)) throw e; }
+  }
   const up = (ALIAS[raw] || raw).toUpperCase().replace(/\s+/g, '');
   // BTCUSDT、BTC/USDT、BTCUSD、BTC-USD 都視為 BTC
   const m = up.match(/^([A-Z0-9]+?)[/_-]?(USDT|USDC|USD)$/);
@@ -494,10 +564,11 @@ async function showSuggest() {
   if (!state.binanceSet) await loadBinanceSymbols();
   const Q = (ALIAS[q] || q).toUpperCase().replace(/\s+/g, '').replace(/[/_-]?(USDT|USDC|USD)$/, '') || q.toUpperCase();
   const bnItems = [...(state.binanceSet || [])].filter(x => x.startsWith(Q)).sort((a, b) => a.length - b.length || a.localeCompare(b)).slice(0, 5).map(x => ({ sym: x, name: '' }));
-  let stocks = STOCK_ALIAS[q] ? [{ sym: STOCK_ALIAS[q], name: q }] : [], cg = [];
+  let stocks = STOCK_ALIAS[q] ? [{ sym: STOCK_ALIAS[q], name: q }] : [], cg = [], tws = [];
   const item = (c, type, tag) => `<div class="sg" data-sym="${esc(c.sym)}" data-type="${type}" data-id="${esc(c.id || '')}"><b>${esc(c.sym)}</b> <span class="muted">${esc(c.name || '')}</span><span class="tag${type === 'stock' ? ' tag-stock' : ''}">${tag}</span></div>`;
+  const twItem = c => `<div class="sg" data-sym="${esc(c.sym)}" data-type="tw" data-name="${esc(c.name)}"><b>${esc(c.sym)}</b> <span class="muted">${esc(c.name)}</span><span class="tag tag-tw">台股 · ${c.market}</span></div>`;
   const render = () => {
-    const html = bnItems.map(c => item(c, 'binance', '加密 · Binance 即時')).join('') +
+    const html = tws.map(twItem).join('') + bnItems.map(c => item(c, 'binance', '加密 · Binance 即時')).join('') +
       stocks.map(c => item(c, 'stock', `美股${c.exchange ? ' · ' + c.exchange : ''}`)).join('') +
       cg.map(c => item({ ...c, name: c.name + (c.rank ? ` #${c.rank}` : '') }, 'gecko', '加密 · CoinGecko')).join('');
     box.innerHTML = html || '<div class="sg muted">找不到符合的商品</div>';
@@ -505,9 +576,18 @@ async function showSuggest() {
   };
   render();
   if (ALIAS[q] || STOCK_ALIAS[q]) return;
-  const [st, gk] = await Promise.allSettled([stockSearch(Q), q.length >= 2 ? geckoSearch(q) : Promise.resolve([])]);
+  const hasCJK = /[\u4e00-\u9fff]/.test(q), digits = /^\d/.test(q);
+  const [tw, st, gk] = await Promise.allSettled([
+    hasCJK || digits ? twSearch(q.replace(/\s+/g, '')) : Promise.resolve([]),
+    hasCJK || digits ? Promise.resolve([]) : stockSearch(Q),
+    q.length >= 2 && !hasCJK && !digits ? geckoSearch(q) : Promise.resolve([]),
+  ]);
   if (seq !== suggestSeq) return;
-  if (st.status === 'fulfilled') {
+  if (tw.status === 'fulfilled') {
+    tws = tw.value.slice(0, 8);
+    for (const t of tws) if (ADR_HINT[t.name] && !stocks.some(x => x.sym === ADR_HINT[t.name])) stocks.push({ sym: ADR_HINT[t.name], name: `${t.name} ADR` });
+  } else if (!bnItems.length) { box.innerHTML = `<div class="sg muted">${esc(tw.reason.message)}</div>`; box.hidden = false; return; }
+  if (st.status === 'fulfilled' && !hasCJK && !digits) {
     const all = st.value;
     stocks = [...all.filter(d => d.sym === Q), ...all.filter(d => d.sym !== Q)].slice(0, 6);
   }
@@ -528,7 +608,7 @@ async function showSuggest() {
 $('#suggest').addEventListener('click', async e => {
   const el = e.target.closest('.sg[data-sym]'); if (!el) return;
   hideSuggest();
-  const pick = { sym: el.dataset.sym, type: el.dataset.type, id: el.dataset.id || null };
+  const pick = { sym: el.dataset.sym, type: el.dataset.type, id: el.dataset.id || null, name: el.dataset.name || '' };
   const sym = await addSymbol('', pick);
   if (sym) { $('#add-input').value = ''; selectSym(sym); }
 });
@@ -541,16 +621,27 @@ $('#tf').addEventListener('click', e => {
   loadDetail(); connectWS();
 });
 
+const effTf = () => (isTW(state.selected) ? '1d' : state.tf); // 台股只有日線
+function syncTfButtons() {
+  const tw = isTW(state.selected);
+  document.querySelectorAll('#tf button').forEach(x => {
+    x.classList.toggle('on', x.dataset.tf === effTf());
+    x.disabled = tw && x.dataset.tf !== '1d';
+    x.title = x.disabled ? '台股免費資料只有日線' : '';
+  });
+}
 let detailToken = 0;
 async function loadDetail() {
+  syncTfButtons();
   const sym = state.selected, token = ++detailToken;
   $('#detail-title').textContent = sym ? `${sym} / ${pairLabel(sym)}` : '—';
   if (!sym) return;
   try {
+    const tf = effTf();
     const [chartC, hourly, daily] = await Promise.all([
-      klines(sym, state.tf, 300),
-      state.tf === '1h' ? null : klines(sym, '1h', 300),
-      state.tf === '1d' ? null : klines(sym, '1d', 400),
+      klines(sym, tf, 300),
+      tf === '1h' || isTW(sym) ? null : klines(sym, '1h', 300),
+      tf === '1d' ? null : klines(sym, '1d', 400),
     ]);
     if (token !== detailToken) return;
     state.candles = chartC;
@@ -567,8 +658,9 @@ function renderDetailPrice() {
   const p = t?.price ?? state.candles.at(-1)?.c;
   $('#detail-price').textContent = fmt(p);
   const ch = $('#detail-change');
-  ch.className = cl(t?.change); ch.textContent = t ? `${isStock(state.selected) ? '今日' : '24h'} ${pct(t.change)}` : '';
-  $('#detail-src').textContent = isGecko(state.selected) ? '資料來源：CoinGecko（約每分鐘更新）'
+  ch.className = cl(t?.change); ch.textContent = t ? `${isEquity(state.selected) ? '當日' : '24h'} ${pct(t.change)}` : '';
+  $('#detail-src').textContent = isTW(state.selected) ? `${twName(state.selected)} · 資料來源：FinMind（日線，每個交易日收盤後更新）`
+    : isGecko(state.selected) ? '資料來源：CoinGecko（約每分鐘更新）'
     : isStock(state.selected) ? `資料來源：Twelve Data（${usMarketOpen() ? '開盤中，約每 5 分鐘更新' : '已收盤，顯示最近收盤價'}）` : '資料來源：Binance（即時）';
 }
 
@@ -583,17 +675,19 @@ function adviceCard(title, a) {
 
 function renderAnalysis() {
   const sym = state.selected;
-  const short = analyze(state.hourly, { fast: 20, slow: 50, horizon: 'short' });
+  const tw = isTW(sym);
+  // 台股沒有小時線，短期改用日線的 5 日 / 20 日均線
+  const short = analyze(tw ? state.daily : state.hourly, tw ? { fast: 5, slow: 20, horizon: 'short' } : { fast: 20, slow: 50, horizon: 'short' });
   const long = analyze(state.daily, { fast: 50, slow: 200, horizon: 'long' });
   state.longSignal[sym] = long;
-  $('#short-card').innerHTML = adviceCard('短期建議（1 小時線，數小時～數天）', short);
+  $('#short-card').innerHTML = adviceCard(tw ? '短期建議（日線 5/20 日均線，數天～數週）' : '短期建議（1 小時線，數小時～數天）', short);
   $('#long-card').innerHTML = adviceCard('長期建議（日線，數週～數月）', long);
   const wr = document.querySelector(`#watch-table tr[data-sym="${sym}"] td:nth-child(4)`);
   if (wr) wr.innerHTML = badge(long);
 
   const hm = model(state.hourly), dm = model(state.daily);
-  // 美股一天只交易約 6.5 小時、週末休市，所以用「交易日」計算
-  const rows = isStock(sym) ? [
+  // 股票一天只交易幾小時、週末休市，所以用「交易日」計算
+  const rows = isEquity(sym) ? [
     ['1 個交易日後', project(dm, 1)],
     ['1 週後（5 個交易日）', project(dm, 5)],
     ['1 個月後（21 個交易日）', project(dm, 21)],
@@ -653,12 +747,12 @@ function drawChart() {
     ctx.fillText(fmt(v), plotW + 6, y + 4);
   }
   // 時間刻度
-  const tfMs = { '1h': 3600e3, '4h': 14400e3, '1d': 86400e3 }[state.tf];
+  const tfMs = TF_MS[effTf()];
   const step = Math.ceil(n / 6);
   for (let i = 0; i < n; i += step) {
     const t = i < vis.length ? vis[i].t : vis.at(-1).t + (i - vis.length + 1) * tfMs;
     const d = new Date(t);
-    const s = state.tf === '1d' ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:00`;
+    const s = effTf() === '1d' ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:00`;
     ctx.fillText(s, X(i) - 20, H - 6);
   }
 
@@ -710,13 +804,14 @@ function renderHoldings() {
     const costV = h.cost * h.qty;
     return { sym, ...h, price, val, pl: val != null ? val - costV : null, plPct: val != null && costV ? (val / costV - 1) * 100 : null };
   });
-  const total = rows.reduce((s, r) => s + (r.val || 0), 0);
-  const totalCost = rows.reduce((s, r) => s + r.cost * r.qty, 0);
+  // 合計一律換算成目前顯示的幣別再加總
+  const total = rows.reduce((s, r) => s + (r.val || 0) * fx(r.sym), 0);
+  const totalCost = rows.reduce((s, r) => s + r.cost * r.qty * fx(r.sym), 0);
   $('#hold-table tbody').innerHTML = rows.length ? rows.map(r => `<tr>
-      <td><b>${r.sym}</b> ${badge(state.longSignal[r.sym])}</td>
-      <td>${r.qty}</td><td>${fmt(r.cost)}</td><td>${fmt(r.price)}</td><td>${money(r.val)}</td>
-      <td class="${cl(r.pl)}">${money(r.pl)} <span class="muted">(${pct(r.plPct)})</span></td>
-      <td>${total ? ((r.val / total) * 100).toFixed(1) + '%' : '—'}</td>
+      <td><b>${r.sym}</b>${isTW(r.sym) ? ` <span class="tw-name">${esc(twName(r.sym))}</span>` : ''} ${badge(state.longSignal[r.sym])}</td>
+      <td>${r.qty}</td><td>${fmt(r.cost, r.sym)}</td><td>${fmt(r.price, r.sym)}</td><td>${money(r.val, fx(r.sym))}</td>
+      <td class="${cl(r.pl)}">${money(r.pl, fx(r.sym))} <span class="muted">(${pct(r.plPct)})</span></td>
+      <td>${total ? ((r.val * fx(r.sym) / total) * 100).toFixed(1) + '%' : '—'}</td>
       <td><button class="x" data-hdel="${r.sym}" title="刪除">✕</button></td></tr>`).join('')
     : '<tr><td colspan="8" class="muted" style="text-align:center">尚未新增持倉，請在上方輸入代號、數量與平均成本</td></tr>';
   const pl = total - totalCost;
@@ -728,7 +823,7 @@ $('#hold-form').addEventListener('submit', async e => {
   const qty = parseFloat($('#hold-qty').value), cost = parseFloat($('#hold-cost').value);
   if (!(qty > 0) || !(cost >= 0)) { alert('請輸入正確的數量與成本'); return; }
   const sym = await addSymbol($('#hold-sym').value); if (!sym) return;
-  state.holdings[sym] = { qty, cost: cost / rate() }; store.set('holdings', state.holdings);
+  state.holdings[sym] = { qty, cost: cost / fx(sym) }; store.set('holdings', state.holdings);
   e.target.reset(); renderHoldings();
 });
 $('#hold-table').addEventListener('click', e => {
@@ -846,7 +941,7 @@ $('#alert-dir').addEventListener('change', updateAlertPlaceholder);
 
 function alertText(a) {
   if (a.dir === 'change') return `24h 漲跌幅超過 ±${a.val}%`;
-  return `價格${a.dir === 'above' ? '漲到 ≥' : '跌到 ≤'} ${fmt(a.val)} ${curLabel()}`;
+  return `價格${a.dir === 'above' ? '漲到 ≥' : '跌到 ≤'} ${fmt(a.val, a.sym)} ${pairLabel(a.sym)}`;
 }
 function alertHit(a, t) {
   if (!t) return false;
@@ -859,7 +954,7 @@ function checkAlerts(sym) {
   for (const a of state.alerts) {
     if (a.sym !== sym || !a.active || !alertHit(a, t)) continue;
     a.active = false; a.firedAt = Date.now(); a.firedPrice = t.price; fired = true;
-    notify(`🔔 ${sym} 價格通知`, `${alertText(a)} 已觸發，現價 ${fmt(t.price)} ${curLabel()}（24h ${pct(t.change)}）`);
+    notify(`🔔 ${sym} 價格通知`, `${alertText(a)} 已觸發，現價 ${fmt(t.price, sym)} ${pairLabel(sym)}（${isEquity(sym) ? '當日' : '24h'} ${pct(t.change)}）`);
   }
   if (fired) { store.set('alerts', state.alerts); renderAlerts(); }
 }
@@ -897,9 +992,9 @@ function renderAlerts() {
     const t = state.tickers[a.sym] || {};
     const f = a.firedAt ? new Date(a.firedAt) : null;
     const status = a.active ? '<span class="st-on">● 監控中</span>'
-      : `<span class="st-done">✓ 已觸發</span> <span class="muted">${f.getMonth() + 1}/${f.getDate()} ${String(f.getHours()).padStart(2, '0')}:${String(f.getMinutes()).padStart(2, '0')} @ ${fmt(a.firedPrice)}</span>`;
+      : `<span class="st-done">✓ 已觸發</span> <span class="muted">${f.getMonth() + 1}/${f.getDate()} ${String(f.getHours()).padStart(2, '0')}:${String(f.getMinutes()).padStart(2, '0')} @ ${fmt(a.firedPrice, a.sym)}</span>`;
     return `<tr><td><b>${a.sym}</b></td><td>${alertText(a)}</td>
-      <td>${fmt(t.price)} <span class="${cl(t.change)}">${pct(t.change)}</span></td>
+      <td>${fmt(t.price, a.sym)} <span class="${cl(t.change)}">${pct(t.change)}</span></td>
       <td>${status}</td>
       <td>${a.active ? '' : `<button class="link" data-re="${a.id}">重新啟用</button>`}<button class="x" data-adel="${a.id}" title="刪除">✕</button></td></tr>`;
   }).join('') : '<tr><td colspan="5" class="muted" style="text-align:center">尚未設定通知，例如：BTC 價格跌到 ≤ 某個價位時提醒我</td></tr>';
@@ -914,7 +1009,7 @@ $('#alert-form').addEventListener('submit', async e => {
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
   beep(); // 在使用者點擊時先啟用音效，之後才能自動播放
   const sym = await addSymbol($('#alert-sym').value); if (!sym) return;
-  const a = { id: Date.now().toString(36), sym, dir, val: dir === 'change' ? raw : raw / rate(), active: true };
+  const a = { id: Date.now().toString(36), sym, dir, val: dir === 'change' ? raw : raw / fx(sym), active: true };
   if (alertHit(a, state.tickers[sym])) {
     alert(`目前 ${sym} 已經符合「${alertText(a)}」，請設定一個尚未達到的條件。`);
     return;
@@ -959,13 +1054,14 @@ $('#alert-table').addEventListener('click', e => {
     const sel = state.selected, t = state.tickers[sel], c = state.candles;
     if (syms.includes(sel) && t && c.length) {
       const ms = TF_MS[state.tf], b = Math.floor(Date.now() / ms) * ms, last = c.at(-1);
-      if (last.t === b || isStock(sel)) { last.c = t.price; last.h = Math.max(last.h, t.price); last.l = Math.min(last.l, t.price); }
+      if (last.t === b || isEquity(sel)) { last.c = t.price; last.h = Math.max(last.h, t.price); last.l = Math.min(last.l, t.price); }
       else if (b > last.t) { c.push({ t: b, o: last.c, h: Math.max(last.c, t.price), l: Math.min(last.c, t.price), c: t.price, v: 0 }); c.shift(); }
       renderDetailPrice(); queueDraw();
     }
   };
   setInterval(() => pollSlow(state.watch.filter(isGecko), geckoTickers), 60_000);
   setInterval(() => { if (usMarketOpen() && state.tdKey) pollSlow(state.watch.filter(isStock), stockTickers); }, 5 * 60_000);
+  setInterval(() => pollSlow(state.watch.filter(isTW), twTickers), 30 * 60_000); // 台股日線收盤後更新
   // 即時串流斷線時改用輪詢，確保通知仍會觸發
   setInterval(async () => {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) return;
