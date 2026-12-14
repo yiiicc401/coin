@@ -255,3 +255,21 @@ td.liq-near { font-weight: 600; }
   #sb-change { font-size: 12px; }
   .sb-act .mini { padding: 6px 10px; }
 }
+
+/* 績效分析 */
+.perf-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0 4px; }
+.perf-grid .stat small { display: block; font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.perf-bench { display: flex; flex-direction: column; gap: 6px; }
+.bench-row { display: grid; grid-template-columns: 130px 1fr 90px 120px; align-items: center; gap: 10px; font-size: 13px; }
+.bench-row .bar { position: relative; height: 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.bench-row .bar::after { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--line); }
+.bench-row .bar i { position: absolute; top: 0; bottom: 0; }
+.bench-row.mine .bar i { background: #a078ff; } .bench-row.btc .bar i { background: #f7931a; } .bench-row.spy .bar i { background: #4aa3ff; }
+.bench-row b { text-align: right; font-variant-numeric: tabular-nums; }
+.bench-row .ex { font-size: 12px; }
+@media (max-width: 900px) { .perf-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 600px) {
+  .perf-grid { grid-template-columns: 1fr 1fr; }
+  .bench-row { grid-template-columns: 96px 1fr 72px; }
+  .bench-row .ex { grid-column: 2 / -1; margin-top: -4px; }
+}

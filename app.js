@@ -1250,18 +1250,135 @@ function renderHoldings() { // 名稱沿用舊版，實際畫的是模擬交易�
     : '<tr><td colspan="7" class="muted center">還沒有成交紀錄</td></tr>';
   $('#tab-ord').textContent = `委託中${p.orders.length ? `（${p.orders.length}）` : ''}`;
   if (T.ok) recordEquity(T.equity);
+  if (paperTab === 'perf') renderPerf();
   renderHistory();
   updateEstimate();
 }
 document.querySelectorAll('#paper-tabs button').forEach(b => b.addEventListener('click', () => {
   paperTab = b.dataset.tab;
   document.querySelectorAll('#paper-tabs button').forEach(x => x.classList.toggle('on', x === b));
-  ['pos', 'ord', 'trade'].forEach(k => ($(`#tab-${k}-box`).hidden = k !== paperTab));
+  ['pos', 'ord', 'trade', 'perf'].forEach(k => ($(`#tab-${k}-box`).hidden = k !== paperTab));
+  if (paperTab === 'perf') { renderPerf(); loadBench(); }
 }));
 $('#ord-table').addEventListener('click', e => {
   const b = e.target.closest('[data-cancel]'); if (!b) return;
   P().orders = P().orders.filter(o => o.id !== b.dataset.cancel); savePaper(); renderHoldings();
 });
+
+
+/* ---------- 績效分析 ---------- */
+const DAY = 86_400_000;
+const isClose = t => (t.mode === 'margin' ? t.act === 'close' || t.act === 'liq' : t.side === 'sell' && t.realized != null);
+function perfStats() {
+  const p = P(), T = paperTotals(), now = Date.now();
+  const closed = p.trades.filter(isClose);
+  const wins = closed.filter(t => t.realized > 0), losses = closed.filter(t => t.realized < 0);
+  const sumW = wins.reduce((a, t) => a + t.realized, 0), sumL = losses.reduce((a, t) => a + t.realized, 0);
+  const byR = [...closed].sort((a, b) => b.realized - a.realized);
+  // 每日總資產：初始資金 → 每天的紀錄 → 現在
+  const days = Object.keys(p.hist).sort(), eq = [p.initial, ...days.map(d => p.hist[d])];
+  if (T.ok) { if (days.at(-1) === today()) eq[eq.length - 1] = T.equity; else eq.push(T.equity); }
+  let peak = eq[0], maxDD = 0;
+  for (const v of eq) { peak = Math.max(peak, v); maxDD = Math.max(maxDD, peak > 0 ? (peak - v) / peak : 0); }
+  const rets = eq.slice(1).map((v, i) => v / eq[i] - 1);
+  const mean = rets.reduce((a, r) => a + r, 0) / (rets.length || 1);
+  const sd = Math.sqrt(rets.reduce((a, r) => a + (r - mean) ** 2, 0) / Math.max(1, rets.length - 1));
+  const elapsed = Math.max(0, (now - (p.created || now)) / DAY), total = T.equity / p.initial - 1;
+  // 各商品
+  const per = {};
+  const row = sym => (per[sym] ||= { sym, real: 0, unreal: 0, n: 0, w: 0 });
+  for (const t of p.trades) {
+    if (t.realized != null) row(t.sym).real += t.realized;
+    if (isClose(t)) { row(t.sym).n++; if (t.realized > 0) row(t.sym).w++; }
+  }
+  for (const [sym, pos] of Object.entries(p.positions)) { const px = state.tickers[sym]?.price; if (px != null) row(sym).unreal += (px - pos.cost) * pos.qty * usdFx(sym); }
+  for (const [sym, pos] of Object.entries(p.margin || {})) { const px = state.tickers[sym]?.price; if (px != null) row(sym).unreal += Math.max(-pos.margin, mPnl(sym, pos, px)); }
+  return {
+    T, total, elapsed, annual: elapsed >= 30 ? (1 + total) ** (365 / elapsed) - 1 : null,
+    maxDD, nDays: rets.length, vol: rets.length >= 7 ? sd * Math.sqrt(365) : null, sharpe: rets.length >= 7 && sd > 0 ? (mean / sd) * Math.sqrt(365) : null,
+    closed: closed.length, wins: wins.length, losses: losses.length, winRate: wins.length + losses.length ? wins.length / (wins.length + losses.length) : null,
+    avgW: wins.length ? sumW / wins.length : null, avgL: losses.length ? sumL / losses.length : null,
+    pf: losses.length ? sumW / -sumL : wins.length ? Infinity : null,
+    best: byR[0], worst: byR.at(-1), fees: p.trades.reduce((a, t) => a + (t.fee || 0), 0), nTrades: p.trades.length,
+    exposure: T.equity > 0 ? T.mv / T.equity : 0,
+    per: Object.values(per).map(r => ({ ...r, total: r.real + r.unreal })).sort((a, b) => b.total - a.total),
+  };
+}
+// 比較基準：BTC（Binance 日線）、S&P 500（SPY，需要 Twelve Data 金鑰）
+const bench = { data: {}, t: 0, loading: false, err: {} };
+async function loadBench() {
+  if (bench.loading || Date.now() - bench.t < 60 * 60_000) return;
+  bench.loading = true;
+  const start = P().created || Date.now(), n = Math.min(1000, Math.ceil((Date.now() - start) / DAY) + 3);
+  try { bench.data.BTC = (await binanceKlines('BTC', '1d', n)).map(k => [k.t, k.o, k.c]); delete bench.err.BTC; } catch (e) { bench.err.BTC = e.message; }
+  if (state.tdKey) {
+    try { bench.data.SPY = (await tdSeries('SPY', '1day', Math.max(n, 30), 60 * 60_000)).map(r => [r[0], r[1], r[4]]); delete bench.err.SPY; } catch (e) { bench.err.SPY = e.message; }
+  }
+  bench.t = Date.now(); bench.loading = false; hv.key = null;
+  if (paperTab === 'perf') renderPerf();
+  renderHistory();
+}
+// 從帳戶建立那天開始持有基準的報酬率
+function benchBase(name) {
+  const rows = bench.data[name], start = P().created || Date.now();
+  if (!rows?.length) return null;
+  const r = rows.find(x => x[0] + DAY > start) || rows[0];
+  return r[1];
+}
+function benchReturn(name) {
+  const base = benchBase(name), rows = bench.data[name]; if (!base) return null;
+  const live = state.tickers[name === 'SPY' ? 'SPY' : 'BTC']?.price;
+  return (live && name === 'BTC' ? live : rows.at(-1)[2]) / base - 1;
+}
+// 走勢圖用：某一天（YYYY-MM-DD）若把初始資金全部買進基準會值多少
+function benchValue(name, day) {
+  const base = benchBase(name), rows = bench.data[name]; if (!base) return null;
+  const t = Date.parse(day + 'T00:00:00Z');
+  let px = null;
+  for (const r of rows) { if (r[0] <= t) px = r[2]; else break; }
+  return px == null ? null : P().initial * px / base;
+}
+function renderPerf() {
+  const S = perfStats(), f = rate();
+  const card = (label, val, cls = '', sub = '') => `<div class="stat"><span>${label}</span><b class="${cls}">${val}</b>${sub ? `<small class="muted">${sub}</small>` : ''}</div>`;
+  const pctv = v => (v == null ? '—' : pct(v * 100));
+  const few = '資料不足（需 7 天以上）';
+  $('#perf-stats').innerHTML = [
+    card('總報酬率', pctv(S.total), cl(S.total), `${money(S.T.equity - P().initial, f)} · 開戶 ${Math.floor(S.elapsed)} 天`),
+    card('年化報酬', S.annual == null ? '—' : pctv(S.annual), cl(S.annual), S.annual == null ? '開戶滿 30 天後計算' : ''),
+    card('最大回撤', S.maxDD ? pct(-S.maxDD * 100) : '0.00%', S.maxDD > 0.2 ? 'down' : '', '從最高點最多跌了多少'),
+    card('夏普值', S.sharpe == null ? '—' : S.sharpe.toFixed(2), S.sharpe == null ? '' : S.sharpe >= 1 ? 'up' : S.sharpe < 0 ? 'down' : '', S.sharpe == null ? few : '> 1 算不錯，> 2 很優秀'),
+    card('年化波動', S.vol == null ? '—' : pct(S.vol * 100).replace('+', ''), '', S.vol == null ? few : `${S.nDays} 天資料`),
+    card('勝率', S.winRate == null ? '—' : (S.winRate * 100).toFixed(1) + '%', '', `${S.wins} 勝 ${S.losses} 敗（共平倉 ${S.closed} 次）`),
+    card('獲利因子', S.pf == null ? '—' : S.pf === Infinity ? '∞' : S.pf.toFixed(2), S.pf == null ? '' : S.pf >= 1 ? 'up' : 'down', '總獲利 ÷ 總虧損，> 1 代表賺錢'),
+    card('平均獲利 / 虧損', `<span class="up">${money(S.avgW, f)}</span> / <span class="down">${money(S.avgL, f)}</span>`, '', S.avgW && S.avgL ? `賺賠比 ${(S.avgW / -S.avgL).toFixed(2)}` : ''),
+    card('最佳一筆', S.best && S.best.realized > 0 ? money(S.best.realized, f) : '—', 'up', S.best && S.best.realized > 0 ? `${S.best.sym} · ${new Date(S.best.t).toLocaleDateString('zh-TW')}` : ''),
+    card('最差一筆', S.worst && S.worst.realized < 0 ? money(S.worst.realized, f) : '—', 'down', S.worst && S.worst.realized < 0 ? `${S.worst.sym} · ${new Date(S.worst.t).toLocaleDateString('zh-TW')}` : ''),
+    card('總手續費', money(S.fees, f), '', `共 ${S.nTrades} 筆成交`),
+    card('持倉比例', (S.exposure * 100).toFixed(1) + '%', '', '持倉價值 ÷ 總資產'),
+  ].join('');
+  // 大盤比較
+  const rows = [['你的帳戶', S.total, 'mine']];
+  const btc = benchReturn('BTC'), spy = benchReturn('SPY');
+  rows.push(['比特幣 BTC', btc, 'btc']);
+  rows.push(['S&P 500（SPY）', state.tdKey ? spy : null, 'spy']);
+  const maxAbs = Math.max(0.01, ...rows.map(r => Math.abs(r[1] ?? 0)));
+  $('#perf-bench').innerHTML = rows.map(([name, v, k]) => {
+    const w = v == null ? 0 : Math.abs(v) / maxAbs * 50;
+    const why = k === 'spy' && !state.tdKey ? '設定 Twelve Data 金鑰後可比較' : bench.loading && v == null ? '載入中…' : v == null ? (bench.err[k.toUpperCase()] ? '無法取得資料' : '載入中…') : '';
+    return `<div class="bench-row ${k}"><span class="bn">${name}</span>
+      <span class="bar"><i class="${v >= 0 ? 'pos' : 'neg'}" style="${v >= 0 ? 'left:50%' : `left:${50 - w}%`};width:${w}%"></i></span>
+      <b class="${cl(v)}">${v == null ? `<span class="muted">${why}</span>` : pct(v * 100)}</b>
+      ${k !== 'mine' && v != null ? `<span class="muted ex">你${S.total - v >= 0 ? '多賺' : '少賺'} ${pct(Math.abs(S.total - v) * 100).replace('+', '')}</span>` : '<span class="ex"></span>'}</div>`;
+  }).join('');
+  // 各商品
+  $('#perf-table tbody').innerHTML = S.per.length ? S.per.map(r => `<tr>
+      <td><b>${r.sym}</b>${isTW(r.sym) ? ` <span class="tw-name">${esc(twName(r.sym))}</span>` : ''}</td>
+      <td class="${cl(r.real)}">${money(r.real, f)}</td><td class="${cl(r.unreal)}">${money(r.unreal, f)}</td>
+      <td class="${cl(r.total)}"><b>${money(r.total, f)}</b></td><td>${r.n}</td><td>${r.n ? (r.w / r.n * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('')
+    : '<tr><td colspan="6" class="muted center">還沒有交易紀錄</td></tr>';
+  $('#perf-note').textContent = `報酬率以初始資金 ${money(P().initial, f)} 計算；已實現損益含手續費。最大回撤、夏普值、波動率依每天記錄的總資產計算（網頁有開的日子才會記錄）；大盤比較是假設開戶當天把全部資金買進該基準並持有至今。`;
+}
 
 /* ---------- 下單 ---------- */
 let ordSide = 'buy', ordMode = 'spot';
@@ -1431,7 +1548,7 @@ function renderHistory() {
   const p = P(), days = Object.keys(p.hist).sort();
   $('#history-note').textContent = days.length < 2
     ? '每天會記錄一筆總資產，累積兩天以上就會顯示走勢。登入後換裝置也看得到。'
-    : `共 ${days.length} 天的紀錄（${days[0]} 起）。紫線為總資產、灰線為初始資金；台幣金額以目前匯率換算。`;
+    : `共 ${days.length} 天的紀錄（${days[0]} 起）。紫線為總資產、灰線為初始資金；橘線 / 藍線是同樣的錢開戶當天全買 BTC / S&P 500 的價值；台幣金額以目前匯率換算。`;
   $('#history-chart').hidden = days.length < 2;
   if (!LWC || days.length < 2) return;
   if (!hv.chart) {
@@ -1444,11 +1561,16 @@ function renderHistory() {
     });
     hv.val = hv.chart.addAreaSeries({ lineColor: '#a078ff', topColor: 'rgba(160,120,255,.35)', bottomColor: 'rgba(160,120,255,0)', lineWidth: 2, priceLineVisible: false });
     hv.base = hv.chart.addLineSeries({ color: '#8b949e', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+    hv.btc = hv.chart.addLineSeries({ color: '#f7931a', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: 'BTC' });
+    hv.spy = hv.chart.addLineSeries({ color: '#4aa3ff', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: 'S&P 500' });
   }
-  const f = rate(), key = `${days.length}|${days[0]}|${p.hist[days.at(-1)]}|${p.initial}|${state.cur}`;
+  const f = rate(), key = `${days.length}|${days[0]}|${p.hist[days.at(-1)]}|${p.initial}|${state.cur}|${bench.t}`;
   if (hv.key === key) return; hv.key = key;
   hv.val.setData(days.map(d => ({ time: d, value: p.hist[d] * f })));
   hv.base.setData(days.map(d => ({ time: d, value: p.initial * f })));
+  for (const [s, name] of [[hv.btc, 'BTC'], [hv.spy, 'SPY']]) {
+    s.setData(days.map(d => ({ time: d, v: benchValue(name, d) })).filter(x => x.v != null).map(x => ({ time: x.time, value: x.v * f })));
+  }
   hv.chart.timeScale().fitContent();
 }
 
@@ -1866,6 +1988,8 @@ $('#alert-table').addEventListener('click', e => {
   loadDetail();
   connectWS();
   refreshAllSignals();
+  if (Object.keys(P().hist).length >= 2) loadBench();                      // 資產走勢圖上的大盤比較線
+  setInterval(() => { if (paperTab === 'perf' || Object.keys(P().hist).length >= 2) loadBench(); }, 60 * 60_000);
   setInterval(refreshAnalysis, 60_000);                                   // 每分鐘重算建議與預測
   setInterval(refreshAllSignals, 10 * 60_000);                             // 每 10 分鐘更新清單訊號
   setInterval(loadRate, 30 * 60_000);                                      // 每 30 分鐘更新匯率
