@@ -14,16 +14,37 @@ const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 
 export default {
   async fetch(req, env) {
+    env = clean(env);
     const url = new URL(req.url);
     if (url.pathname === '/webhook' && req.method === 'POST') return handleWebhook(req, env);
-    return new Response('coin-line-bot OK');
+    return new Response(diagnose(env), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   },
   async scheduled(event, env, ctx) {
+    env = clean(env);
     ctx.waitUntil(runCheck(env, event.scheduledTime || Date.now()));
   },
 };
 
 /* ================= 工具 ================= */
+// 去掉貼上密碼時常見的前後空白 / 換行
+const clean = env => ({ ...env,
+  LINE_CHANNEL_SECRET: (env.LINE_CHANNEL_SECRET || '').trim(),
+  LINE_CHANNEL_ACCESS_TOKEN: (env.LINE_CHANNEL_ACCESS_TOKEN || '').trim(),
+  FIREBASE_SERVICE_ACCOUNT: (env.FIREBASE_SERVICE_ACCOUNT || '').trim(),
+});
+// 首頁顯示設定檢查結果（只顯示有沒有設定與長度，不會顯示密碼內容）
+export function diagnose(env) {
+  const sec = env.LINE_CHANNEL_SECRET, tok = env.LINE_CHANNEL_ACCESS_TOKEN;
+  let fb;
+  try { const j = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT); fb = j.private_key && j.client_email ? `✅ 正常（專案 ${j.project_id}）` : '❌ JSON 缺少 private_key 或 client_email'; }
+  catch { fb = env.FIREBASE_SERVICE_ACCOUNT ? '❌ 不是完整的 JSON（要貼整個檔案內容，從 { 到 }）' : '❌ 未設定'; }
+  return [
+    'coin-line-bot OK', '',
+    `LINE_CHANNEL_SECRET：${!sec ? '❌ 未設定' : /^[0-9a-f]{32}$/.test(sec) ? '✅ 格式正確（32 碼）' : `❌ 格式不對（目前 ${sec.length} 個字元，應為 32 個 0-9、a-f 的字元，請確認複製的是 Channel secret）`}`,
+    `LINE_CHANNEL_ACCESS_TOKEN：${!tok ? '❌ 未設定' : tok.length > 100 ? `✅ 已設定（${tok.length} 個字元）` : `❌ 太短（${tok.length} 個字元），請確認是 long-lived Channel access token`}`,
+    `FIREBASE_SERVICE_ACCOUNT：${fb}`,
+  ].join('\n');
+}
 const te = new TextEncoder();
 const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const b64url = x => (typeof x === 'string' ? btoa(unescape(encodeURIComponent(x))) : b64(x)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
