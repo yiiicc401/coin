@@ -797,12 +797,47 @@ function renderDetailPrice() {
   $('#detail-price').textContent = fmt(p);
   const ch = $('#detail-change');
   ch.className = cl(t?.change); ch.textContent = t ? `${isEquity(state.selected) ? '當日' : '24h'} ${pct(t.change)}` : '';
+  renderStickyBar(p);
   $('#detail-src').textContent = isTW(state.selected) ? `${twName(state.selected)} · 資料來源：FinMind（日線，每個交易日收盤後更新）`
     : isGecko(state.selected) ? '資料來源：CoinGecko（約每分鐘更新）'
     : isStock(state.selected) ? (fhLive() ? `美股${usSessionLabel()} · 資料來源：Finnhub（即時成交）`
       : state.fhKey ? `美股${usSessionLabel()} · 資料來源：Finnhub（每 30 秒更新）`
       : `美股${usSessionLabel()} · 資料來源：Twelve Data（約每 5 分鐘更新；設定 Finnhub 金鑰可即時）`) : '資料來源：Binance（即時）';
 }
+
+// 頁面往下捲、看不到圖表上方的價格時，在最上方固定顯示目前商品與價格
+const sb = { last: null, sym: null };
+function renderStickyBar(p) {
+  const sym = state.selected, t = state.tickers[sym];
+  if (sym !== sb.sym) { sb.sym = sym; sb.last = null; }
+  $('#sb-sym').textContent = sym || '—';
+  $('#sb-name').textContent = sym && isTW(sym) ? twName(sym) : '';
+  $('#sb-pair').textContent = sym ? pairLabel(sym) : '';
+  const el = $('#sb-price');
+  el.textContent = fmt(p);
+  if (sb.last != null && p != null && p !== sb.last) { // 價格跳動時閃一下顏色
+    el.classList.remove('flash-up', 'flash-down'); void el.offsetWidth;
+    el.classList.add(p > sb.last ? 'flash-up' : 'flash-down');
+  }
+  sb.last = p;
+  const ch = $('#sb-change');
+  ch.className = cl(t?.change); ch.textContent = t ? `${isEquity(sym) ? '當日' : '24h'} ${pct(t.change)}` : '';
+}
+(function initStickyBar() {
+  const bar = $('#sticky-bar'), target = document.querySelector('#detail-panel .price-line');
+  const show = on => { bar.classList.toggle('show', on); bar.setAttribute('aria-hidden', on ? 'false' : 'true'); };
+  if ('IntersectionObserver' in window) {
+    // 價格列捲到畫面上方之外時才顯示（往上捲回來或還沒捲到時不顯示）
+    new IntersectionObserver(([e]) => show(!e.isIntersecting && e.boundingClientRect.top < 0)).observe(target);
+  } else {
+    addEventListener('scroll', () => show(target.getBoundingClientRect().bottom < 0), { passive: true });
+  }
+  const toChart = () => $('#detail-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#sb-top').addEventListener('click', toChart);
+  $('#sb-chart').addEventListener('click', toChart);
+  $('#sb-buy').addEventListener('click', () => state.selected && quickOrder(state.selected, 'buy'));
+  $('#sb-sell').addEventListener('click', () => state.selected && quickOrder(state.selected, 'sell'));
+})();
 
 function adviceCard(title, a) {
   const pos = ((a.score + 1) / 2) * 100;

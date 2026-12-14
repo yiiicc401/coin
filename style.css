@@ -229,3 +229,29 @@ button.line-btn:hover { filter: brightness(1.08); }
 #mpos-box { margin-top: 12px; }
 #mpos-box .sub { margin: 0 0 6px; }
 td.liq-near { font-weight: 600; }
+
+/* 往下捲時固定在上方的目前商品 / 價格列 */
+#sticky-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 40; display: flex; align-items: center; gap: 12px;
+  padding: 8px 20px; background: rgba(22, 27, 34, .94); border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0,0,0,.35);
+  transform: translateY(-110%); transition: transform .2s ease; font-variant-numeric: tabular-nums; }
+#sticky-bar.show { transform: none; }
+.sb-sym { background: none; border: none; padding: 0; color: var(--text); display: flex; align-items: baseline; gap: 6px; cursor: pointer; font-size: 16px; }
+.sb-sym b { font-size: 17px; }
+#sb-name { font-size: 13px; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sb-price { font-size: 20px; font-weight: 700; border-radius: 4px; padding: 0 4px; }
+#sb-pair { font-size: 12px; margin-left: -8px; }
+#sb-change { font-size: 14px; font-weight: 600; }
+.sb-act { margin-left: auto; display: flex; gap: 6px; }
+.sb-act .mini { margin: 0; padding: 4px 10px; font-size: 13px; }
+@keyframes flashUp { from { background: rgba(46,189,133,.35); } to { background: transparent; } }
+@keyframes flashDown { from { background: rgba(246,70,93,.35); } to { background: transparent; } }
+#sb-price.flash-up { animation: flashUp .8s ease-out; }
+#sb-price.flash-down { animation: flashDown .8s ease-out; }
+@media (max-width: 600px) {
+  #sticky-bar { padding: 8px 12px; gap: 8px; flex-wrap: nowrap; }
+  #sb-name, #sb-pair, #sb-chart { display: none; }
+  #sb-price { font-size: 17px; }
+  #sb-change { font-size: 12px; }
+  .sb-act .mini { padding: 6px 10px; }
+}
