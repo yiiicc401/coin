@@ -5,6 +5,23 @@
 const REST_BASES = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const WS_BASES = ['wss://data-stream.binance.vision/stream?streams=', 'wss://stream.binance.com:9443/stream?streams='];
 const QUOTE = 'USDT';
+// Binance 沒有上架的幣種改用 CoinGecko（免金鑰，約每分鐘更新）
+const GECKO = 'https://api.coingecko.com/api/v3';
+// 常見中文名稱
+const ALIAS = {
+  '比特幣': 'BTC', '比特币': 'BTC', '以太坊': 'ETH', '以太幣': 'ETH', '幣安幣': 'BNB', '狗狗幣': 'DOGE', '狗狗币': 'DOGE',
+  '瑞波幣': 'XRP', '瑞波': 'XRP', '索拉納': 'SOL', '艾達幣': 'ADA', '卡爾達諾': 'ADA', '柴犬幣': 'SHIB', '萊特幣': 'LTC',
+  '波卡': 'DOT', '波場': 'TRX', '雪崩': 'AVAX', '鏈結': 'LINK', '恆星幣': 'XLM', '比特幣現金': 'BCH', '青蛙幣': 'PEPE',
+  '門羅幣': 'XMR', '以太經典': 'ETC', '泰達幣': 'USDT',
+};
+// 美股：Twelve Data（需免費 API 金鑰，免費方案每分鐘 8 次、每天 800 次）
+const TD = 'https://api.twelvedata.com';
+const TD_PER_MIN = 8;
+const STOCK_ALIAS = {
+  '台積電': 'TSM', '輝達': 'NVDA', '英偉達': 'NVDA', '英特爾': 'INTC', '超微': 'AMD', '微軟': 'MSFT', '蘋果': 'AAPL',
+  '特斯拉': 'TSLA', '谷歌': 'GOOGL', '亞馬遜': 'AMZN', '臉書': 'META', '博通': 'AVGO', '美光': 'MU', '高通': 'QCOM',
+  '安謀': 'ARM', '網飛': 'NFLX', '甲骨文': 'ORCL', '超微電腦': 'SMCI', '美超微': 'SMCI', 'Anthropic': 'ANT',
+};
 const DEFAULT_WATCH = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE'];
 const VISIBLE_BARS = 120;
 const FORECAST_BARS = 30;
@@ -27,10 +44,14 @@ const state = {
   rateTime: store.get('twdRateTime', 0),
   manualRate: store.get('manualRate', null),
   alerts: store.get('alerts', []),        // { id, sym, dir: above|below|change, val, active, firedAt, firedPrice }
+  src: store.get('src', {}),              // sym -> { type: 'gecko', id } 或 { type: 'stock' }（沒有就是 Binance）
+  tdKey: store.get('tdKey', ''),          // Twelve Data API 金鑰
+  binanceSet: null,                       // Binance 上所有 xxx/USDT 交易對
   restBase: null,
   ws: null, wsIdx: 0, wsRetry: 0,
 };
 state.selected = state.watch[0] || 'BTC';
+for (const k in state.src) if (typeof state.src[k] === 'string') state.src[k] = { type: 'gecko', id: state.src[k] }; // 舊版格式
 
 /* ================= 資料 ================= */
 async function api(path) {
@@ -47,20 +68,179 @@ async function api(path) {
   throw lastErr;
 }
 
+const srcType = sym => state.src[sym]?.type || 'binance';
+const isGecko = sym => srcType(sym) === 'gecko';
+const isStock = sym => srcType(sym) === 'stock';
+const geckoId = sym => state.src[sym]?.id;
+const TF_MS = { '1h': 3600e3, '4h': 14400e3, '1d': 86400e3 };
+
+async function loadBinanceSymbols() {
+  try {
+    const all = await api('/api/v3/ticker/price');
+    state.binanceSet = new Set(all.filter(x => x.symbol.endsWith(QUOTE)).map(x => x.symbol.slice(0, -QUOTE.length)));
+  } catch { /* 之後再試 */ }
+}
+
+const geckoCache = new Map();
+async function gecko(path, ttl = 60_000) {
+  const hit = geckoCache.get(path);
+  if (hit && Date.now() - hit.t < ttl) return hit.v;
+  const r = await fetch(GECKO + path);
+  if (r.status === 429) { if (hit) return hit.v; throw new Error('CoinGecko 請求太頻繁，請稍等一分鐘'); }
+  if (!r.ok) throw new Error(`CoinGecko HTTP ${r.status}`);
+  const v = await r.json();
+  geckoCache.set(path, { t: Date.now(), v });
+  return v;
+}
+async function geckoSearch(q) {
+  const j = await gecko(`/search?query=${encodeURIComponent(q)}`, 5 * 60_000);
+  return (j.coins || []).map(c => ({ id: c.id, name: c.name, sym: c.symbol.toUpperCase(), rank: c.market_cap_rank }));
+}
+
+// 把 CoinGecko 的價格點整理成 K 線（開盤價 = 前一根收盤價）
+function toCandles(points, ms, limit) {
+  const out = []; let prev = null;
+  for (const [t, p] of points) {
+    if (p == null) continue;
+    const b = Math.floor(t / ms) * ms; let k = out.at(-1);
+    if (!k || k.t !== b) { const o = prev ?? p; out.push({ t: b, o, h: Math.max(o, p), l: Math.min(o, p), c: p, v: 0 }); }
+    else { k.h = Math.max(k.h, p); k.l = Math.min(k.l, p); k.c = p; }
+    prev = p;
+  }
+  return out.slice(-limit);
+}
+
 async function klines(sym, interval, limit = 300) {
+  if (isStock(sym)) return stockCandles(sym, interval, limit);
+  if (isGecko(sym)) {
+    const days = { '1h': 14, '4h': 90, '1d': 365 }[interval]; // 90 天內為每小時資料，超過為每日資料
+    const j = await gecko(`/coins/${encodeURIComponent(geckoId(sym))}/market_chart?vs_currency=usd&days=${days}`, 5 * 60_000);
+    return toCandles(j.prices || [], TF_MS[interval], limit);
+  }
   const raw = await api(`/api/v3/klines?symbol=${sym}${QUOTE}&interval=${interval}&limit=${limit}`);
   return raw.map(k => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
 }
 
-async function tickers24h(syms) {
+function setTicker(sym, price, change) {
+  state.tickers[sym] = { price, change };
+  checkAlerts(sym);
+}
+async function binanceTickers(syms) {
   if (!syms.length) return;
-  const list = encodeURIComponent(JSON.stringify(syms.map(s => s + QUOTE)));
-  const data = await api(`/api/v3/ticker/24hr?symbols=${list}`);
-  for (const d of data) {
-    const sym = d.symbol.slice(0, -QUOTE.length);
-    state.tickers[sym] = { price: +d.lastPrice, change: +d.priceChangePercent };
-    checkAlerts(sym);
+  const q = list => `/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(list.map(s => s + QUOTE)))}`;
+  let data;
+  try { data = await api(q(syms)); }
+  catch (e) { // 其中一個代號無效時整批會失敗，改成逐一查詢
+    if (syms.length === 1) throw e;
+    data = (await Promise.allSettled(syms.map(s => api(q([s]))))).flatMap(r => (r.status === 'fulfilled' ? r.value : []));
   }
+  for (const d of data) setTicker(d.symbol.slice(0, -QUOTE.length), +d.lastPrice, +d.priceChangePercent);
+}
+async function geckoTickers(syms) {
+  if (!syms.length) return;
+  const ids = [...new Set(syms.map(geckoId))].join(',');
+  const j = await gecko(`/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd&include_24hr_change=true`, 30_000);
+  for (const s of syms) { const d = j[geckoId(s)]; if (d && d.usd != null) setTicker(s, d.usd, d.usd_24h_change ?? 0); }
+}
+async function tickers24h(syms) {
+  const g = syms.filter(isGecko), st = syms.filter(isStock), b = syms.filter(s => srcType(s) === 'binance');
+  const res = await Promise.allSettled([binanceTickers(b), geckoTickers(g), stockTickers(st)]);
+  if (res.every(r => r.status === 'rejected')) throw res.find(r => r.status === 'rejected').reason;
+}
+
+/* ---------- 美股（Twelve Data） ---------- */
+const tdLog = []; // 最近一分鐘用掉的額度
+async function tdBudget(cost) {
+  for (;;) {
+    const now = Date.now();
+    while (tdLog.length && now - tdLog[0].t > 61_000) tdLog.shift();
+    if (tdLog.reduce((a, x) => a + x.c, 0) + cost <= TD_PER_MIN) { tdLog.push({ t: now, c: cost }); return; }
+    tdWaiting(1);
+    await new Promise(r => setTimeout(r, 61_000 - (now - tdLog[0].t) + 100));
+    tdWaiting(-1);
+  }
+}
+let tdWaitN = 0;
+function tdWaiting(d) {
+  tdWaitN = Math.max(0, tdWaitN + d);
+  const el = $('#td-wait'); if (el) el.hidden = tdWaitN === 0;
+}
+async function td(path, cost = 1) {
+  if (!state.tdKey) throw new Error('尚未設定美股金鑰，請按右上角「美股金鑰」');
+  if (cost) await tdBudget(cost);
+  const r = await fetch(`${TD}${path}&apikey=${encodeURIComponent(state.tdKey)}`);
+  const j = await r.json();
+  if (j.status === 'error') {
+    if (j.code === 401) throw new Error('Twelve Data 金鑰無效，請按右上角「美股金鑰」重新設定');
+    if (j.code === 429) throw new Error('美股資料今日或本分鐘的免費額度已用完，請稍後再試');
+    throw new Error(j.message || `Twelve Data 錯誤 ${j.code}`);
+  }
+  return j;
+}
+const tdTime = dt => Date.parse(dt.length <= 10 ? dt + 'T00:00:00Z' : dt.replace(' ', 'T') + 'Z');
+// K 線快取在瀏覽器裡，避免重新整理就耗掉額度
+async function tdSeries(sym, interval, size, ttl) {
+  const key = `td:${sym}:${interval}`, hit = store.get(key, null);
+  if (hit && Date.now() - hit.t < ttl) return hit.c;
+  const j = await td(`/time_series?symbol=${encodeURIComponent(sym)}&interval=${interval}&outputsize=${size}&timezone=UTC&order=ASC`);
+  const c = (j.values || []).map(v => [tdTime(v.datetime), +v.open, +v.high, +v.low, +v.close]).sort((a, b) => a[0] - b[0]);
+  try { store.set(key, { t: Date.now(), c }); } catch { /* 空間不足就不快取 */ }
+  return c;
+}
+async function stockCandles(sym, interval, limit) {
+  const raw = interval === '1d' ? await tdSeries(sym, '1day', 400, 60 * 60_000) : await tdSeries(sym, '1h', 1500, 15 * 60_000);
+  let out = raw.map(([t, o, h, l, c]) => ({ t, o, h, l, c, v: 0 }));
+  if (interval === '4h') { // 由 1 小時線合併成 4 小時線
+    const ms = TF_MS['4h'], agg = [];
+    for (const k of out) {
+      const b = Math.floor(k.t / ms) * ms, last = agg.at(-1);
+      if (last && last.t === b) { last.h = Math.max(last.h, k.h); last.l = Math.min(last.l, k.l); last.c = k.c; }
+      else agg.push({ ...k, t: b });
+    }
+    out = agg;
+  }
+  // 把最新報價併入最後一根 K 線
+  const t = state.tickers[sym], last = out.at(-1);
+  if (t && last) { last.c = t.price; last.h = Math.max(last.h, t.price); last.l = Math.min(last.l, t.price); }
+  return out.slice(-limit);
+}
+async function stockTickers(syms) {
+  if (!syms.length) return;
+  for (let i = 0; i < syms.length; i += TD_PER_MIN) { // 一次報價每檔算 1 點額度
+    const part = syms.slice(i, i + TD_PER_MIN);
+    let j = await td(`/quote?symbol=${encodeURIComponent(part.join(','))}`, part.length);
+    if (j.symbol) j = { [j.symbol]: j };
+    for (const s of part) {
+      const d = j[s];
+      if (d && d.close != null && d.status !== 'error') setTicker(s, +d.close, +d.percent_change || 0);
+    }
+  }
+}
+async function stockSearch(q) {
+  const k = state.tdKey ? `&apikey=${encodeURIComponent(state.tdKey)}` : '';
+  const r = await fetch(`${TD}/symbol_search?symbol=${encodeURIComponent(q)}&outputsize=30${k}`);
+  const j = await r.json();
+  const US = /^(NASDAQ|NYSE|NYSE ARCA|NYSE AMERICAN|AMEX|CBOE|BATS)$/i;
+  const seen = new Set();
+  return (j.data || [])
+    .filter(d => d.country === 'United States' && US.test(d.exchange) && !/[.]/.test(d.symbol))
+    .filter(d => !seen.has(d.symbol) && seen.add(d.symbol))
+    .map(d => ({ sym: d.symbol.toUpperCase(), name: d.instrument_name, exchange: d.exchange }));
+}
+function usMarketOpen() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+    .formatToParts(new Date()).map(p => [p.type, p.value]));
+  if (parts.weekday === 'Sat' || parts.weekday === 'Sun') return false;
+  const m = +parts.hour * 60 + +parts.minute;
+  return m >= 570 && m < 960; // 9:30–16:00（美東時間）
+}
+function askKey(reason) {
+  const msg = (reason ? reason + '\n\n' : '') +
+    '美股資料使用 Twelve Data，需要一組免費的 API 金鑰：\n1. 到 twelvedata.com 免費註冊\n2. 在 Dashboard → API Keys 複製金鑰\n3. 貼到下方（只存在你的瀏覽器）';
+  const v = prompt(msg, state.tdKey);
+  if (v === null) return false;
+  state.tdKey = v.trim(); store.set('tdKey', state.tdKey);
+  return !!state.tdKey;
 }
 
 /* ================= 技術指標 ================= */
@@ -187,10 +367,11 @@ function analyze(candles, { fast, slow, horizon }) {
 /* ================= 格式化 ================= */
 const rate = () => (state.cur === 'TWD' ? state.twd : 1);
 const curLabel = () => (state.cur === 'TWD' ? 'TWD' : 'USDT');
+const pairLabel = sym => (state.cur === 'TWD' ? 'TWD' : isStock(sym) ? 'USD' : 'USDT');
 function fmt(p) { // 輸入一律是 USDT，依目前幣別換算後顯示
   if (p == null || !isFinite(p)) return '—';
   p *= rate();
-  const d = p >= 1000 ? 2 : p >= 1 ? 4 : p >= 0.01 ? 5 : 8;
+  const d = p >= 100 ? 2 : p >= 1 ? 4 : p >= 0.01 ? 5 : 8;
   return p.toLocaleString('en-US', { minimumFractionDigits: Math.min(d, 2), maximumFractionDigits: d });
 }
 const money = v => (v == null || !isFinite(v) ? '—' : (v * rate()).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
@@ -206,7 +387,7 @@ function renderWatch() {
   tb.innerHTML = state.watch.map(sym => {
     const t = state.tickers[sym] || {};
     return `<tr data-sym="${sym}" class="${sym === state.selected ? 'sel' : ''}">
-      <td><b>${sym}</b></td>
+      <td><b>${sym}</b>${isGecko(sym) ? ' <span class="tag" title="資料來自 CoinGecko，約每分鐘更新">CG</span>' : isStock(sym) ? ' <span class="tag tag-stock" title="美股，資料來自 Twelve Data">美股</span>' : ''}</td>
       <td class="px">${fmt(t.price)}</td>
       <td class="${cl(t.change)}">${pct(t.change)}</td>
       <td>${badge(state.longSignal[sym])}</td>
@@ -232,25 +413,124 @@ $('#watch-table').addEventListener('click', e => {
   if (del) {
     const s = del.dataset.del;
     state.watch = state.watch.filter(x => x !== s); store.set('watch', state.watch);
+    if (!state.holdings[s] && !state.alerts.some(a => a.sym === s)) { delete state.src[s]; store.set('src', state.src); }
     if (state.selected === s) state.selected = state.watch[0] || null;
     renderWatch(); loadDetail(); connectWS(); return;
   }
   const tr = e.target.closest('tr[data-sym]');
-  if (tr && tr.dataset.sym !== state.selected) { state.selected = tr.dataset.sym; renderWatch(); loadDetail(); connectWS(); }
+  if (tr) selectSym(tr.dataset.sym);
 });
 
-async function addSymbol(sym) {
-  sym = sym.trim().toUpperCase().replace(/USDT$/, '');
-  if (!/^[A-Z0-9]{2,10}$/.test(sym)) { alert('代號格式不正確'); return false; }
-  if (state.watch.includes(sym)) return true;
-  try { await tickers24h([sym]); } catch { alert(`找不到 ${sym}/${QUOTE} 交易對`); return false; }
+// 加入商品：Binance（即時）→ 美股 → CoinGecko。pick = 從建議清單選到的項目 { sym, type, id }。回傳代號，失敗回傳 null
+async function addSymbol(input, pick) {
+  const raw = input.trim();
+  if (!raw && !pick) return null;
+  if (!state.binanceSet) await loadBinanceSymbols();
+  if (!pick) pick = await resolveSymbol(raw);
+  if (!pick) { alert(`找不到「${raw}」。請輸入代號或英文名稱（例如 BTC、bitcoin、NVDA、台積電），並從下拉建議中選擇。`); return null; }
+  const sym = pick.sym, src = pick.type === 'binance' ? null : pick.type === 'stock' ? { type: 'stock' } : { type: 'gecko', id: pick.id };
+  if (state.watch.includes(sym)) {
+    if (JSON.stringify(state.src[sym] || null) !== JSON.stringify(src)) { alert(`清單裡已經有代號 ${sym}（不同的商品），同代號只能加入一個。`); return null; }
+    return sym;
+  }
+  if (src?.type === 'stock' && !state.tdKey && !askKey(`${sym} 是美股。`)) return null;
+  const old = state.src[sym];
+  try {
+    if (src) state.src[sym] = src; else delete state.src[sym];
+    await tickers24h([sym]);
+    if (!state.tickers[sym]) throw new Error('no price');
+  } catch (e) {
+    if (old) state.src[sym] = old; else delete state.src[sym];
+    alert(`無法取得「${raw || sym}」的價格：${e.message === 'no price' ? '目前沒有報價（免費方案可能不支援此商品）' : e.message}`);
+    return null;
+  }
+  store.set('src', state.src);
   state.watch.push(sym); store.set('watch', state.watch);
   renderWatch(); connectWS(); refreshLongSignal(sym);
-  return true;
+  return sym;
+}
+async function resolveSymbol(raw) {
+  if (STOCK_ALIAS[raw]) return { sym: STOCK_ALIAS[raw], type: 'stock' };
+  const up = (ALIAS[raw] || raw).toUpperCase().replace(/\s+/g, '');
+  // BTCUSDT、BTC/USDT、BTCUSD、BTC-USD 都視為 BTC
+  const m = up.match(/^([A-Z0-9]+?)[/_-]?(USDT|USDC|USD)$/);
+  for (const c of [up, m && m[1]]) if (c && state.binanceSet?.has(c)) return { sym: c, type: 'binance' };
+  try { // 美股：代號完全相同
+    const st = (await stockSearch(up)).find(d => d.sym === up);
+    if (st) return { sym: st.sym, type: 'stock' };
+  } catch { /* 搜尋失敗就略過 */ }
+  try { // CoinGecko：代號或名稱完全相同（依市值排名取第一個）
+    const res = await geckoSearch(raw);
+    const want = m && !state.binanceSet?.has(up) ? m[1] : up;
+    const hit = res.find(c => c.sym === want) || res.find(c => c.name.toLowerCase() === raw.toLowerCase());
+    if (!hit) return null;
+    // 例如輸入 bitcoin → BTC：若它就是 Binance 上的那個幣，改用 Binance 即時資料
+    if (state.binanceSet?.has(hit.sym) && res.find(c => c.sym === hit.sym) === hit) return { sym: hit.sym, type: 'binance' };
+    return { sym: hit.sym, type: 'gecko', id: hit.id };
+  } catch { return null; }
 }
 $('#add-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  if (await addSymbol($('#add-input').value)) $('#add-input').value = '';
+  e.preventDefault(); hideSuggest();
+  const sym = await addSymbol($('#add-input').value);
+  if (sym) { $('#add-input').value = ''; selectSym(sym); }
+});
+function selectSym(sym) {
+  if (sym === state.selected) return;
+  state.selected = sym; renderWatch(); loadDetail(); connectWS();
+}
+
+/* ---------- 搜尋建議 ---------- */
+let suggestTimer = null, suggestSeq = 0;
+const hideSuggest = () => { $('#suggest').hidden = true; };
+$('#add-input').addEventListener('input', () => {
+  clearTimeout(suggestTimer);
+  suggestTimer = setTimeout(showSuggest, 300);
+});
+$('#add-input').addEventListener('keydown', e => { if (e.key === 'Escape') hideSuggest(); });
+document.addEventListener('click', e => { if (!e.target.closest('#add-form')) hideSuggest(); });
+async function showSuggest() {
+  const q = $('#add-input').value.trim(), seq = ++suggestSeq, box = $('#suggest');
+  if (!q) { hideSuggest(); return; }
+  if (!state.binanceSet) await loadBinanceSymbols();
+  const Q = (ALIAS[q] || q).toUpperCase().replace(/\s+/g, '').replace(/[/_-]?(USDT|USDC|USD)$/, '') || q.toUpperCase();
+  const bnItems = [...(state.binanceSet || [])].filter(x => x.startsWith(Q)).sort((a, b) => a.length - b.length || a.localeCompare(b)).slice(0, 5).map(x => ({ sym: x, name: '' }));
+  let stocks = STOCK_ALIAS[q] ? [{ sym: STOCK_ALIAS[q], name: q }] : [], cg = [];
+  const item = (c, type, tag) => `<div class="sg" data-sym="${esc(c.sym)}" data-type="${type}" data-id="${esc(c.id || '')}"><b>${esc(c.sym)}</b> <span class="muted">${esc(c.name || '')}</span><span class="tag${type === 'stock' ? ' tag-stock' : ''}">${tag}</span></div>`;
+  const render = () => {
+    const html = bnItems.map(c => item(c, 'binance', '加密 · Binance 即時')).join('') +
+      stocks.map(c => item(c, 'stock', `美股${c.exchange ? ' · ' + c.exchange : ''}`)).join('') +
+      cg.map(c => item({ ...c, name: c.name + (c.rank ? ` #${c.rank}` : '') }, 'gecko', '加密 · CoinGecko')).join('');
+    box.innerHTML = html || '<div class="sg muted">找不到符合的商品</div>';
+    box.hidden = false;
+  };
+  render();
+  if (ALIAS[q] || STOCK_ALIAS[q]) return;
+  const [st, gk] = await Promise.allSettled([stockSearch(Q), q.length >= 2 ? geckoSearch(q) : Promise.resolve([])]);
+  if (seq !== suggestSeq) return;
+  if (st.status === 'fulfilled') {
+    const all = st.value;
+    stocks = [...all.filter(d => d.sym === Q), ...all.filter(d => d.sym !== Q)].slice(0, 6);
+  }
+  if (gk.status === 'fulfilled') {
+    // 同代號市值最高的那個若在 Binance 有交易對，就當成 Binance 即時項目顯示
+    const seen = new Set();
+    for (const c of gk.value) {
+      if (state.binanceSet?.has(c.sym) && !seen.has(c.sym)) {
+        seen.add(c.sym);
+        const b = bnItems.find(x => x.sym === c.sym);
+        if (b) b.name = c.name; else bnItems.push({ sym: c.sym, name: c.name });
+      } else if (!stocks.some(x => x.sym === c.sym && c.rank == null)) cg.push(c);
+    }
+    cg = cg.slice(0, 6);
+  }
+  render();
+}
+$('#suggest').addEventListener('click', async e => {
+  const el = e.target.closest('.sg[data-sym]'); if (!el) return;
+  hideSuggest();
+  const pick = { sym: el.dataset.sym, type: el.dataset.type, id: el.dataset.id || null };
+  const sym = await addSymbol('', pick);
+  if (sym) { $('#add-input').value = ''; selectSym(sym); }
 });
 
 /* ================= 畫面：個幣詳情 ================= */
@@ -264,7 +544,7 @@ $('#tf').addEventListener('click', e => {
 let detailToken = 0;
 async function loadDetail() {
   const sym = state.selected, token = ++detailToken;
-  $('#detail-title').textContent = sym ? `${sym} / ${curLabel()}` : '—';
+  $('#detail-title').textContent = sym ? `${sym} / ${pairLabel(sym)}` : '—';
   if (!sym) return;
   try {
     const [chartC, hourly, daily] = await Promise.all([
@@ -278,7 +558,7 @@ async function loadDetail() {
     state.daily = daily || chartC;
     renderAnalysis(); drawChart(); renderDetailPrice();
   } catch (e) {
-    $('#short-card').innerHTML = `<p class="down">讀取資料失敗：${esc(e.message)}。請確認網路可連到 Binance。</p>`;
+    $('#short-card').innerHTML = `<p class="down">讀取資料失敗：${esc(e.message)}。請稍後再試。</p>`;
   }
 }
 
@@ -287,7 +567,9 @@ function renderDetailPrice() {
   const p = t?.price ?? state.candles.at(-1)?.c;
   $('#detail-price').textContent = fmt(p);
   const ch = $('#detail-change');
-  ch.className = cl(t?.change); ch.textContent = t ? `24h ${pct(t.change)}` : '';
+  ch.className = cl(t?.change); ch.textContent = t ? `${isStock(state.selected) ? '今日' : '24h'} ${pct(t.change)}` : '';
+  $('#detail-src').textContent = isGecko(state.selected) ? '資料來源：CoinGecko（約每分鐘更新）'
+    : isStock(state.selected) ? `資料來源：Twelve Data（${usMarketOpen() ? '開盤中，約每 5 分鐘更新' : '已收盤，顯示最近收盤價'}）` : '資料來源：Binance（即時）';
 }
 
 function adviceCard(title, a) {
@@ -310,7 +592,13 @@ function renderAnalysis() {
   if (wr) wr.innerHTML = badge(long);
 
   const hm = model(state.hourly), dm = model(state.daily);
-  const rows = [
+  // 美股一天只交易約 6.5 小時、週末休市，所以用「交易日」計算
+  const rows = isStock(sym) ? [
+    ['1 個交易日後', project(dm, 1)],
+    ['1 週後（5 個交易日）', project(dm, 5)],
+    ['1 個月後（21 個交易日）', project(dm, 21)],
+    ['3 個月後（63 個交易日）', project(dm, 63)],
+  ] : [
     ['24 小時後', project(hm, 24)],
     ['7 天後', project(dm, 7)],
     ['30 天後', project(dm, 30)],
@@ -437,10 +725,9 @@ function renderHoldings() {
 }
 $('#hold-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const sym = $('#hold-sym').value.trim().toUpperCase().replace(/USDT$/, '');
   const qty = parseFloat($('#hold-qty').value), cost = parseFloat($('#hold-cost').value);
   if (!(qty > 0) || !(cost >= 0)) { alert('請輸入正確的數量與成本'); return; }
-  if (!(await addSymbol(sym))) return;
+  const sym = await addSymbol($('#hold-sym').value); if (!sym) return;
   state.holdings[sym] = { qty, cost: cost / rate() }; store.set('holdings', state.holdings);
   e.target.reset(); renderHoldings();
 });
@@ -452,8 +739,8 @@ $('#hold-table').addEventListener('click', e => {
 /* ================= 即時串流（WebSocket） ================= */
 function connectWS() {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); }
-  const streams = state.watch.map(s => `${s.toLowerCase()}${QUOTE.toLowerCase()}@miniTicker`);
-  if (state.selected) streams.push(`${state.selected.toLowerCase()}${QUOTE.toLowerCase()}@kline_${state.tf}`);
+  const streams = state.watch.filter(s => srcType(s) === 'binance').map(s => `${s.toLowerCase()}${QUOTE.toLowerCase()}@miniTicker`);
+  if (state.selected && srcType(state.selected) === 'binance') streams.push(`${state.selected.toLowerCase()}${QUOTE.toLowerCase()}@kline_${state.tf}`);
   if (!streams.length) return;
   const ws = new WebSocket(WS_BASES[state.wsIdx % WS_BASES.length] + streams.join('/'));
   state.ws = ws;
@@ -530,6 +817,9 @@ $('#rate-info').addEventListener('click', () => {
   if (state.manualRate) state.twd = n;
   loadRate(); rerenderAll();
 });
+$('#key-btn').addEventListener('click', () => {
+  if (askKey()) { tickers24h(state.watch.filter(isStock)).then(() => rerenderAll(), e => alert(e.message)); refreshAllSignals(); if (isStock(state.selected)) loadDetail(); }
+});
 $('#cur-toggle').addEventListener('click', e => {
   const b = e.target.closest('button[data-cur]'); if (!b) return;
   state.cur = b.dataset.cur; store.set('cur', state.cur); applyCurrency();
@@ -543,7 +833,7 @@ function applyCurrency() {
 }
 function rerenderAll() {
   renderWatch(); renderHoldings(); renderAlerts(); renderRateInfo();
-  if (state.selected) $('#detail-title').textContent = `${state.selected} / ${curLabel()}`;
+  if (state.selected) $('#detail-title').textContent = `${state.selected} / ${pairLabel(state.selected)}`;
   if (state.candles.length) { renderDetailPrice(); drawChart(); }
   if (state.hourly && state.daily) renderAnalysis();
 }
@@ -619,12 +909,11 @@ function scheduleAlertsRender() { if (!alertsTimer && state.alerts.length) alert
 
 $('#alert-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const sym = $('#alert-sym').value.trim().toUpperCase().replace(/USDT$/, '');
   const dir = $('#alert-dir').value, raw = parseFloat($('#alert-val').value);
   if (!(raw > 0)) { alert('請輸入大於 0 的數值'); return; }
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
   beep(); // 在使用者點擊時先啟用音效，之後才能自動播放
-  if (!(await addSymbol(sym))) return;
+  const sym = await addSymbol($('#alert-sym').value); if (!sym) return;
   const a = { id: Date.now().toString(36), sym, dir, val: dir === 'change' ? raw : raw / rate(), active: true };
   if (alertHit(a, state.tickers[sym])) {
     alert(`目前 ${sym} 已經符合「${alertText(a)}」，請設定一個尚未達到的條件。`);
@@ -651,6 +940,7 @@ $('#alert-table').addEventListener('click', e => {
   for (const s of [...Object.keys(state.holdings), ...state.alerts.map(a => a.sym)]) if (!state.watch.includes(s)) state.watch.push(s);
   applyCurrency();
   loadRate();
+  await loadBinanceSymbols();
   try { await tickers24h(state.watch); } catch (e) { setConn(false); }
   renderWatch(); renderHoldings();
   loadDetail();
@@ -659,9 +949,26 @@ $('#alert-table').addEventListener('click', e => {
   setInterval(() => { if (state.selected) loadDetail(); }, 60_000);       // 每分鐘重算建議與預測
   setInterval(refreshAllSignals, 10 * 60_000);                             // 每 10 分鐘更新清單訊號
   setInterval(loadRate, 30 * 60_000);                                      // 每 30 分鐘更新匯率
+  // CoinGecko 幣種每分鐘、美股開盤時每 5 分鐘更新價格，並把最新價併入目前的 K 線
+  const pollSlow = async (syms, fetcher) => {
+    if (!syms.length) return;
+    const prev = Object.fromEntries(syms.map(s => [s, state.tickers[s]?.price]));
+    try { await fetcher(syms); } catch { return; }
+    syms.forEach(s => updateWatchRow(s, prev[s]));
+    renderHoldings(); renderAlerts();
+    const sel = state.selected, t = state.tickers[sel], c = state.candles;
+    if (syms.includes(sel) && t && c.length) {
+      const ms = TF_MS[state.tf], b = Math.floor(Date.now() / ms) * ms, last = c.at(-1);
+      if (last.t === b || isStock(sel)) { last.c = t.price; last.h = Math.max(last.h, t.price); last.l = Math.min(last.l, t.price); }
+      else if (b > last.t) { c.push({ t: b, o: last.c, h: Math.max(last.c, t.price), l: Math.min(last.c, t.price), c: t.price, v: 0 }); c.shift(); }
+      renderDetailPrice(); queueDraw();
+    }
+  };
+  setInterval(() => pollSlow(state.watch.filter(isGecko), geckoTickers), 60_000);
+  setInterval(() => { if (usMarketOpen() && state.tdKey) pollSlow(state.watch.filter(isStock), stockTickers); }, 5 * 60_000);
   // 即時串流斷線時改用輪詢，確保通知仍會觸發
   setInterval(async () => {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) return;
-    try { await tickers24h(state.watch); state.watch.forEach(s => updateWatchRow(s)); renderDetailPrice(); renderHoldings(); renderAlerts(); } catch { /* 下次再試 */ }
+    try { await binanceTickers(state.watch.filter(s => srcType(s) === 'binance')); state.watch.forEach(s => updateWatchRow(s)); renderDetailPrice(); renderHoldings(); renderAlerts(); } catch { /* 下次再試 */ }
   }, 15_000);
 })();
