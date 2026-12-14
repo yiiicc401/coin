@@ -30,6 +30,22 @@ if (config && config.apiKey) {
       },
       reset: email => A.sendPasswordResetEmail(auth, email),
       signOut: () => A.signOut(auth),
+      // LINE 綁定：產生 10 分鐘有效的 6 碼綁定碼，使用者傳給 LINE 官方帳號後由 Worker 完成綁定
+      async createLinkCode() {
+        const u = auth.currentUser; if (!u) throw new Error('請先登入');
+        const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', rnd = crypto.getRandomValues(new Uint8Array(6));
+        const code = Array.from(rnd, x => abc[x % 32]).join('');
+        const exp = Date.now() + 10 * 60_000;
+        await F.setDoc(F.doc(db, 'linkCodes', code), { uid: u.uid, exp });
+        return { code, exp };
+      },
+      watchLink(cb) {
+        const u = auth.currentUser; if (!u) { cb(null); return () => {}; }
+        return F.onSnapshot(F.doc(db, 'lineLinks', u.uid), s => cb(s.exists() ? s.data() : null), () => cb(null));
+      },
+      async unlink() {
+        const u = auth.currentUser; if (u) await F.deleteDoc(F.doc(db, 'lineLinks', u.uid));
+      },
       async save(data) {
         const u = auth.currentUser; if (!u) return;
         await F.setDoc(userDoc(u.uid), { ...data, device, updatedAt: F.serverTimestamp() });

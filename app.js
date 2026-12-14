@@ -1301,6 +1301,7 @@ window.cloudHooks = {
     const first = localStorage.getItem('cloudUid') !== user.uid;
     await applyCloud(data || {}, first || !data);
     localStorage.setItem('cloudUid', user.uid);
+    watchLine();
     try { await window.cloudApi.save(cloudPayload()); setSync('ok'); } catch (e) { setSync('error', e.message); }
   },
   // 其他裝置改了資料
@@ -1322,6 +1323,63 @@ function renderAuth() {
   if (cloud.user) { b.textContent = '👤 ' + (cloud.user.displayName || cloud.user.email || '已登入'); b.classList.add('in'); }
   else { b.textContent = '登入 / 註冊'; b.classList.remove('in'); }
 }
+
+/* ---------- LINE 通知綁定 ---------- */
+const line = { link: null, unsub: null, timer: null, code: null };
+function watchLine() {
+  if (line.unsub) line.unsub();
+  line.unsub = window.cloudApi?.watchLink ? window.cloudApi.watchLink(l => {
+    const was = line.link; line.link = l;
+    if (l && !was && line.code) { line.code = null; notify('✅ LINE 綁定成功', '之後價格通知與模擬交易成交會同時傳到 LINE'); }
+    renderLine();
+  }) : null;
+  renderLine();
+}
+function renderLine() {
+  const st = $('#line-status'), bind = $('#line-bind'), un = $('#line-unbind'), box = $('#line-code-box');
+  if (!cloud.user) {
+    st.textContent = '登入後可綁定 LINE，網頁沒開也能收到通知'; st.className = 'muted';
+    bind.hidden = false; un.hidden = true; box.hidden = true; return;
+  }
+  if (line.link) {
+    const d = line.link.linkedAt ? new Date(line.link.linkedAt) : null;
+    st.innerHTML = `<span class="up">● 已綁定</span> <span class="muted">${d ? `${d.getMonth() + 1}/${d.getDate()} 綁定，` : ''}觸發時約 1 分鐘內傳到 LINE</span>`;
+    st.className = '';
+    bind.hidden = true; un.hidden = false; box.hidden = true; return;
+  }
+  st.textContent = '尚未綁定：綁定後網頁沒開也能收到價格通知與掛單成交'; st.className = 'muted';
+  bind.hidden = false; un.hidden = true;
+  box.hidden = !line.code;
+  if (line.code) {
+    const left = Math.max(0, Math.round((line.code.exp - Date.now()) / 1000));
+    $('#line-code').textContent = line.code.code;
+    $('#line-exp').textContent = left ? `綁定碼 ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} 後失效。傳送後這裡會自動顯示「已綁定」。` : '綁定碼已過期，請再按一次「綁定 LINE」';
+    const id = (window.LINE_BOT_ID || '').trim();
+    const a = $('#line-add');
+    if (id) { a.href = `https://line.me/R/ti/p/${encodeURIComponent(id.startsWith('@') ? id : '@' + id)}`; a.hidden = false; $('#line-id').textContent = `（ID：${id}）`; }
+    else { a.removeAttribute('href'); $('#line-id').textContent = '（請向網站管理員索取官方帳號 ID）'; }
+  }
+}
+$('#line-bind').addEventListener('click', async () => {
+  if (!cloud.user) { openAuth(); return; }
+  const b = $('#line-bind'); b.disabled = true;
+  try {
+    line.code = await window.cloudApi.createLinkCode();
+    clearInterval(line.timer);
+    line.timer = setInterval(() => { renderLine(); if (!line.code || Date.now() > line.code.exp) clearInterval(line.timer); }, 1000);
+    renderLine();
+  } catch (e) { alert('產生綁定碼失敗：' + (e.message || e)); }
+  finally { b.disabled = false; }
+});
+$('#line-unbind').addEventListener('click', async () => {
+  if (!confirm('確定要解除 LINE 綁定？之後不會再收到 LINE 通知。')) return;
+  try { await window.cloudApi.unlink(); } catch (e) { alert('解除失敗：' + (e.message || e)); }
+});
+$('#line-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(line.code?.code || ''); $('#line-copy').textContent = '已複製'; setTimeout(() => ($('#line-copy').textContent = '複製'), 1500); }
+  catch { /* 不支援剪貼簿時使用者可以手動輸入 */ }
+});
+renderLine();
 
 /* ---------- 登入視窗 ---------- */
 const authMsgs = {

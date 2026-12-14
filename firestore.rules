@@ -5,5 +5,17 @@ service cloud.firestore {
     match /users/{uid} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
+    // LINE 綁定狀態：只能看、只能解除自己的；建立由 LINE 小幫手（服務帳戶）負責
+    match /lineLinks/{uid} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+    }
+    // 綁定碼：登入的使用者只能替自己建立，10 分鐘內有效，不能讀取別人的
+    match /linkCodes/{code} {
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'exp'])
+        && request.resource.data.exp is int
+        && request.resource.data.exp <= request.time.toMillis() + 15 * 60 * 1000;
+    }
   }
 }

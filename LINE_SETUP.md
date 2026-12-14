@@ -1,0 +1,108 @@
+# 設定 LINE 通知（全部免費）
+
+綁定 LINE 後，就算網頁沒開，**價格通知觸發**、**模擬交易限價 / 停損單成交**時，約 1 分鐘內會傳 LINE 訊息給你。
+
+運作方式：
+
+```
+網站（GitHub Pages） ──寫入──▶ Firebase（帳號資料）
+                                   ▲
+                                   │ 每分鐘讀取、檢查、成交
+                                   │
+LINE 官方帳號 ◀──推播── LINE 小幫手（Cloudflare Workers，免費）
+```
+
+> ⚠️ 下面會拿到 4 組**真正的密碼**（Channel secret、Channel access token、Firebase 服務帳戶金鑰、Cloudflare API Token）。
+> 它們只能貼進 **GitHub 的 Secrets**，**不要**貼在聊天、Issue 或程式碼裡。
+> 有一步要下載 JSON 檔，**用電腦操作會比手機方便很多**。
+
+---
+
+## 第 1 步：建立 LINE 官方帳號並啟用 Messaging API
+
+1. 到 <https://entry.line.biz/start/tw/> →「建立 LINE 官方帳號」，用自己的 LINE 帳號登入並填寫資料（帳號名稱可以取「行情小幫手」之類）。
+2. 建好後進入 **LINE Official Account Manager**（<https://manager.line.biz>），選你的帳號。
+3. 右上角 **設定** → 左側 **Messaging API** →「啟用 Messaging API」→ 建立或選擇一個「服務提供者」（名稱隨意）→ 確定。
+4. 同一個設定頁的左側 **回應設定**：
+   - **聊天**：關閉
+   - **自動回應訊息**：關閉
+   - **Webhook**：開啟
+5. 記下帳號名稱下方的 **Basic ID**（`@` 開頭，例如 `@123abcde`），第 6 步會用到。這個不是密碼。
+6. 到 **LINE Developers**（<https://developers.line.biz/console/>），點剛才的服務提供者 → 你的頻道：
+   - **Basic settings** 分頁最下方的 **Channel secret** → 這是密碼 ①
+   - **Messaging API** 分頁最下方的 **Channel access token (long-lived)** → 按「Issue」→ 這是密碼 ②
+
+> 免費方案每個月可主動推播 200 則訊息（同一分鐘內的多個通知會合併成 1 則）。回覆你傳給官方帳號的指令不算在內。
+
+## 第 2 步：建立 Firebase 服務帳戶金鑰
+
+LINE 小幫手要用它讀寫你們在 Firebase 的資料。
+
+1. 到 <https://console.firebase.google.com> → 選專案 `coin-34422`。
+2. 左上齒輪 → **專案設定** → **服務帳戶** 分頁 →「產生新的私密金鑰」→ 下載一個 `.json` 檔 → 這是密碼 ③
+3. 下載的檔案用記事本打開，第 4 步會把**整個檔案內容**（從 `{` 到 `}`）貼進 GitHub。貼完就可以把檔案刪掉。
+
+## 第 3 步：建立 Cloudflare 帳號與 API Token
+
+1. 到 <https://dash.cloudflare.com/sign-up> 註冊（免費，不用綁信用卡）。
+2. 左側 **Workers & Pages**：第一次進來會請你設定 `workers.dev` 子網域（例如 `yiiicc401`），設定好就行，不用建立任何 Worker。
+3. 在同一頁右側找到 **Account ID**，複製下來（不算密碼，但一樣放到 GitHub Secrets 比較方便）。
+4. 右上角頭像 → **My Profile** → **API Tokens** →「Create Token」→ 範本選 **Edit Cloudflare Workers** →「Use template」：
+   - Account Resources：Include → 你的帳號
+   - Zone Resources：Include → All zones
+   - 按「Continue to summary」→「Create Token」→ 複製 Token → 這是密碼 ④（只會顯示一次）
+
+## 第 4 步：把密碼放進 GitHub Secrets
+
+到 <https://github.com/yiiicc401/coin/settings/secrets/actions> →「New repository secret」，一個一個新增（名稱要一模一樣）：
+
+| Name | Secret（值） |
+|---|---|
+| `LINE_CHANNEL_SECRET` | 密碼 ① |
+| `LINE_CHANNEL_ACCESS_TOKEN` | 密碼 ② |
+| `FIREBASE_SERVICE_ACCOUNT` | 密碼 ③（JSON 檔的完整內容） |
+| `CLOUDFLARE_API_TOKEN` | 密碼 ④ |
+| `CLOUDFLARE_ACCOUNT_ID` | 第 3 步的 Account ID |
+
+## 第 5 步：部署 LINE 小幫手
+
+1. 到 <https://github.com/yiiicc401/coin/actions> → 左側「部署 LINE 通知小幫手」→ 右邊「Run workflow」→「Run workflow」。
+2. 等它變成綠色勾勾（約 1 分鐘），點進去看 log，會看到網址：`https://coin-line-bot.<你的子網域>.workers.dev`
+   （也可以在 Cloudflare 的 Workers & Pages 裡看到 `coin-line-bot`）。
+3. 之後只要 `worker/` 資料夾有修改並合併到 main，就會自動重新部署。
+
+## 第 6 步：設定 Webhook 與網站
+
+1. LINE Developers → 你的頻道 → **Messaging API** 分頁 → **Webhook settings**：
+   - Webhook URL 填 `https://coin-line-bot.<你的子網域>.workers.dev/webhook`（最後要有 `/webhook`）→ Update
+   - 按「Verify」應顯示 Success
+   - 打開「Use webhook」
+2. Firebase → **Firestore Database** → **規則** 分頁 → 貼上本專案最新的 `firestore.rules` 內容 →「發布」。
+   （新增了 LINE 綁定用的 `lineLinks`、`linkCodes` 兩個集合的規則）
+3. 把第 1 步的 Basic ID 填進 `line-config.js`：`window.LINE_BOT_ID = '@123abcde';`
+   （或直接把 ID 告訴 Claude 幫你改。這樣網站上就會出現「加入好友」連結）
+
+## 第 7 步：綁定
+
+1. 打開網站並登入 → 「價格通知」區塊按 **綁定 LINE**。
+2. 點「加入 LINE 官方帳號好友」，把畫面上的 6 碼綁定碼傳給官方帳號。
+3. 收到「✅ 綁定成功」，網站上也會變成「● 已綁定」。
+
+在 LINE 裡可以傳這些指令：
+
+| 指令 | 作用 |
+|---|---|
+| 6 碼綁定碼 | 綁定網站帳號 |
+| `狀態` | 查看監控中的通知、掛單、模擬帳戶總資產 |
+| `解除綁定` | 停止 LINE 通知 |
+| `說明` | 顯示指令說明 |
+
+---
+
+## 限制與注意事項
+
+- **約 1 分鐘延遲**：小幫手每分鐘檢查一次，不是逐筆即時。網頁開著時，網頁上的通知仍是即時的。
+- **美股**需要在網站右上角「美股金鑰」設定 **Finnhub** 金鑰，小幫手才查得到美股價格；台股每 30 分鐘查一次收盤價。
+- **免費額度**：LINE 每月 200 則推播；Firebase 每天 5 萬次讀取，大約夠 **15 位**綁定 LINE 的使用者；Cloudflare 免費方案每次排程最多 50 個外部請求，大約夠 **10 位**使用者。超過時需要升級方案。
+- 網頁和小幫手剛好同時修改同一個帳號時，小幫手會讓步、下一分鐘再檢查，不會蓋掉你的操作。
+- 模擬交易規則與網頁相同：限價單以現價與限價較有利者成交、停損單以現價成交，美股只在正規交易時段成交。

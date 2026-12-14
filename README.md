@@ -17,6 +17,7 @@
 - **模擬交易**：虛擬資金（預設 10 萬美元，可自訂並重設），以即時 / 最新報價成交。支援市價單、限價單、停損 / 觸價單，可用 25% / 50% / 75% / 全部 快速帶入數量；含手續費設定（加密貨幣 0.1%、美股 0、台股買 0.1425% / 賣 0.4425% 含證交稅）；顯示總資產、現金、未實現 / 已實現損益、持倉、委託中、成交紀錄與每日資產走勢。美股只在正規交易時段成交，台股以最近收盤價成交
 - **台幣計價**：右上角可切換 USDT / 台幣，匯率每 30 分鐘自動更新（open.er-api.com），也可點匯率手動設定
 - **價格通知**：設定「漲到 ≥」「跌到 ≤」或「24h 漲跌幅超過 ±%」，觸發時跳出桌面通知 + 提示音 + 頁面提示（網頁需保持開啟）
+- **LINE 通知**：登入後按「綁定 LINE」，網頁沒開也會在約 1 分鐘內收到價格通知與模擬交易掛單成交的 LINE 訊息；在 LINE 傳「狀態」可查詢帳戶。設定方式見 [LINE_SETUP.md](LINE_SETUP.md)
 
 ## 使用方式
 本機：
@@ -42,6 +43,10 @@ python3 -m http.server 8000
 7. 把那段設定填進 `firebase-config.js`：`window.FIREBASE_CONFIG = { apiKey: "...", authDomain: "...", projectId: "...", ... };`
 
 `firebaseConfig` 不是密碼，放在公開網站上是正常的；資料安全由第 5 步的規則保護。
+
+## 設定 LINE 通知
+
+需要 LINE 官方帳號 + Cloudflare Workers（皆免費），透過 GitHub Actions 自動部署 `worker/` 資料夾。完整步驟見 **[LINE_SETUP.md](LINE_SETUP.md)**。
 
 ## 第三方元件
 - [TradingView Lightweight Charts™](https://www.tradingview.com/)（Apache-2.0，見 `vendor/lightweight-charts.LICENSE`）
