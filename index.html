@@ -3,24 +3,25 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>加密貨幣即時看盤與分析</title>
+<title>加密貨幣 · 美股 即時看盤與分析</title>
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 <header>
-  <h1>加密貨幣即時看盤與分析</h1>
+  <h1>加密貨幣 · 美股 即時看盤與分析</h1>
   <div class="head-right">
     <div class="tf" id="cur-toggle">
       <button data-cur="USDT">USDT</button>
       <button data-cur="TWD">台幣 TWD</button>
     </div>
     <span id="rate-info" class="muted" title="點一下可手動設定匯率"></span>
+    <button id="key-btn" title="設定美股資料（Twelve Data）的 API 金鑰">美股金鑰</button>
     <div id="conn" class="conn off">● 連線中…</div>
   </div>
 </header>
 
 <div class="disclaimer">
-  ⚠️ 本站的「建議」與「預測」是用技術指標與統計模型自動計算出來的，只能當參考，<b>不是投資建議</b>。加密貨幣波動很大，沒有任何模型能準確預測未來價格，請自行判斷並控管風險。
+  ⚠️ 本站的「建議」與「預測」是用技術指標與統計模型自動計算出來的，只能當參考，<b>不是投資建議</b>。加密貨幣與股票波動很大，沒有任何模型能準確預測未來價格，請自行判斷並控管風險。
 </div>
 
 <main>
@@ -28,13 +29,14 @@
     <div class="panel-head">
       <h2>自選清單</h2>
       <form id="add-form">
-        <input id="add-input" placeholder="代號或名稱，例如 ADA、pepe" maxlength="40" autocomplete="off" />
+        <input id="add-input" placeholder="代號或名稱，例如 BTC、NVDA、台積電" maxlength="40" autocomplete="off" />
         <button type="submit">加入</button>
         <div id="suggest" hidden></div>
       </form>
     </div>
+    <p id="td-wait" class="note" hidden>⏳ 美股免費額度每分鐘 8 次，資料排隊載入中，請稍候…</p>
     <table id="watch-table">
-      <thead><tr><th>幣種</th><th>價格 (<span class="cur">USDT</span>)</th><th>24h</th><th>長期訊號</th><th></th></tr></thead>
+      <thead><tr><th>商品</th><th>價格 (<span class="cur">USDT</span>)</th><th>漲跌</th><th>長期訊號</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
   </section>
@@ -109,7 +111,7 @@
 </main>
 
 <div id="toasts"></div>
-<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
+<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美股：Twelve Data（開盤時約每 5 分鐘更新）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
 
 <script src="app.js"></script>
 </body>

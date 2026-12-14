@@ -75,3 +75,5 @@ select { background: var(--bg); color: var(--text); border: 1px solid var(--line
 .sg .tag { margin-left: auto; }
 .tag { font-size: 10px; padding: 0 5px; border-radius: 4px; background: #30363d; color: var(--muted); white-space: nowrap; }
 #detail-src { font-size: 12px; }
+.tag-stock { background: rgba(74,163,255,.18); color: #4aa3ff; }
+#key-btn { font-size: 12px; padding: 4px 8px; }
