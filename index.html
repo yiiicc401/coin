@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261215b" />
+<link rel="stylesheet" href="style.css?v=20261215c" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -147,6 +147,7 @@
       <button type="button" data-tab="pos" class="on">持倉</button>
       <button type="button" data-tab="ord" id="tab-ord">委託中</button>
       <button type="button" data-tab="trade">成交紀錄</button>
+      <button type="button" data-tab="perf">績效分析</button>
     </div>
     <div id="tab-pos-box">
       <div class="tbl">
@@ -174,6 +175,20 @@
         <thead><tr><th>時間</th><th>商品</th><th>買賣</th><th>數量</th><th>成交價</th><th>手續費</th><th>已實現損益</th></tr></thead>
         <tbody></tbody>
       </table>
+    </div>
+
+    <div id="tab-perf-box" hidden>
+      <div id="perf-stats" class="perf-grid"></div>
+      <h3 class="sub">和大盤比較（同一段期間）</h3>
+      <div id="perf-bench" class="perf-bench"></div>
+      <h3 class="sub">各商品損益</h3>
+      <div class="tbl">
+        <table id="perf-table">
+          <thead><tr><th>商品</th><th>已實現損益</th><th>未實現損益</th><th>合計</th><th>平倉次數</th><th>勝率</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p id="perf-note" class="note"></p>
     </div>
 
     <div id="history-box">
@@ -301,9 +316,9 @@
 </div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261215b"></script>
-<script src="line-config.js?v=20261215b"></script>
-<script src="app.js?v=20261215b"></script>
-<script type="module" src="auth.js?v=20261215b"></script>
+<script src="firebase-config.js?v=20261215c"></script>
+<script src="line-config.js?v=20261215c"></script>
+<script src="app.js?v=20261215c"></script>
+<script type="module" src="auth.js?v=20261215c"></script>
 </body>
 </html>
