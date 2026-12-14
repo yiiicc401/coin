@@ -30,9 +30,11 @@ const DEFAULT_WATCH = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE'];
 const VISIBLE_BARS = 120;
 const FORECAST_BARS = 30;
 
+// 登入後會同步到雲端的資料
+const SYNC_KEYS = ['watch', 'holdings', 'alerts', 'src', 'cur', 'tdKey', 'manualRate', 'history'];
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-  set(k, v) { localStorage.setItem(k, JSON.stringify(v)); },
+  set(k, v) { localStorage.setItem(k, JSON.stringify(v)); if (SYNC_KEYS.includes(k)) cloudDirty(); },
 };
 
 const state = {
@@ -48,6 +50,7 @@ const state = {
   rateTime: store.get('twdRateTime', 0),
   manualRate: store.get('manualRate', null),
   alerts: store.get('alerts', []),        // { id, sym, dir: above|below|change, val, active, firedAt, firedPrice }
+  history: store.get('history', {}),      // 每日總資產（美元）：{ '2026-12-14': { v: 市值, c: 成本 } }
   src: store.get('src', {}),              // sym -> { type: 'gecko', id } 或 { type: 'stock' }（沒有就是 Binance）
   tdKey: store.get('tdKey', ''),          // Twelve Data API 金鑰
   binanceSet: null,                       // Binance 上所有 xxx/USDT 交易對
@@ -79,7 +82,21 @@ const isTW = sym => srcType(sym) === 'tw';
 const isEquity = sym => isStock(sym) || isTW(sym); // 依交易日計算的股票
 const twName = sym => state.src[sym]?.name || '';
 const geckoId = sym => state.src[sym]?.id;
-const TF_MS = { '1h': 3600e3, '4h': 14400e3, '1d': 86400e3 };
+const TF_MS = { '1h': 3600e3, '4h': 14400e3, '1d': 86400e3, '1w': 7 * 86400e3 };
+// 把較短週期的 K 線合併成較長週期（週線以週一為起點）
+function bucketOf(t, tf) {
+  if (tf === '1w') { const mon = 4 * 86400e3; return Math.floor((t - mon) / TF_MS['1w']) * TF_MS['1w'] + mon; }
+  return Math.floor(t / TF_MS[tf]) * TF_MS[tf];
+}
+function aggregate(candles, tf) {
+  const out = [];
+  for (const k of candles) {
+    const b = bucketOf(k.t, tf), last = out.at(-1);
+    if (last && last.t === b) { last.h = Math.max(last.h, k.h); last.l = Math.min(last.l, k.l); last.c = k.c; last.v += k.v || 0; }
+    else out.push({ ...k, t: b, v: k.v || 0 });
+  }
+  return out;
+}
 
 async function loadBinanceSymbols() {
   try {
@@ -118,15 +135,31 @@ function toCandles(points, ms, limit) {
 }
 
 async function klines(sym, interval, limit = 300) {
-  if (isTW(sym)) return (await twSeries(sym)).slice(-limit); // 台股只有日線
+  if (isTW(sym)) { // 台股只有日線（週線由日線合併）
+    const d = await twSeries(sym);
+    return (interval === '1w' ? aggregate(d, '1w') : d).slice(-limit);
+  }
   if (isStock(sym)) return stockCandles(sym, interval, limit);
   if (isGecko(sym)) {
-    const days = { '1h': 14, '4h': 90, '1d': 365 }[interval]; // 90 天內為每小時資料，超過為每日資料
+    // CoinGecko：90 天內為每小時資料；days=max 為全部歷史的每日資料
+    const days = interval === '1h' || interval === '4h' ? 90 : 'max';
     const j = await gecko(`/coins/${encodeURIComponent(geckoId(sym))}/market_chart?vs_currency=usd&days=${days}`, 5 * 60_000);
-    return toCandles(j.prices || [], TF_MS[interval], limit);
+    const vol = new Map((j.total_volumes || []).map(([t, v]) => [bucketOf(t, interval === '1w' ? '1d' : interval), v]));
+    const c = toCandles(j.prices || [], TF_MS[interval === '1w' ? '1d' : interval], Infinity);
+    if (interval === '1d' || interval === '1w') c.forEach(k => (k.v = vol.get(k.t) || 0));
+    return (interval === '1w' ? aggregate(c, '1w') : c).slice(-limit);
   }
-  const raw = await api(`/api/v3/klines?symbol=${sym}${QUOTE}&interval=${interval}&limit=${limit}`);
+  return binanceKlines(sym, interval, Math.min(limit, 1000));
+}
+async function binanceKlines(sym, interval, limit, endTime) {
+  const raw = await api(`/api/v3/klines?symbol=${sym}${QUOTE}&interval=${interval}&limit=${limit}${endTime ? `&endTime=${endTime}` : ''}`);
   return raw.map(k => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
+}
+// 往前載入更舊的 K 線（拖曳圖表到最左邊時）；沒有更多資料時回傳 []
+async function olderKlines(sym, interval, firstT) {
+  if (srcType(sym) === 'binance') return binanceKlines(sym, interval, 1000, firstT - 1);
+  if (isTW(sym) && interval === '1d') return twOlder(sym, firstT);
+  return [];
 }
 
 function setTicker(sym, price, change) {
@@ -187,16 +220,31 @@ async function twSearch(q) {
   return list.map(x => [score(x), x]).filter(([sc]) => sc < 9).sort((a, b) => a[0] - b[0] || a[1][0].localeCompare(b[1][0]))
     .map(([, [id, name, market]]) => ({ sym: id, name, market }));
 }
-// 日線（約 400 個交易日），快取 30 分鐘；價格為台幣
+// 日線（約 5 年），快取 30 分鐘；價格為台幣，成交量為股數
+const twRow = d => [tdTime(d.date), +d.open, +d.max, +d.min, +d.close, +d.Trading_Volume || 0];
+const fromRow = ([t, o, h, l, c, v]) => ({ t, o, h, l, c, v: v || 0 });
 async function twSeries(sym) {
   const key = `tw:${sym}`, hit = store.get(key, null);
-  if (hit && Date.now() - hit.t < 30 * 60_000) return hit.c.map(([t, o, h, l, c]) => ({ t, o, h, l, c, v: 0 }));
-  const start = new Date(Date.now() - 600 * 86400e3).toISOString().slice(0, 10);
+  if (hit && Date.now() - hit.t < 30 * 60_000) return hit.c.map(fromRow);
+  const start = new Date(Date.now() - 5 * 365 * 86400e3).toISOString().slice(0, 10);
   const rows = await finmind({ dataset: 'TaiwanStockPrice', data_id: sym, start_date: start });
-  const c = rows.filter(d => d.close > 0).map(d => [tdTime(d.date), +d.open, +d.max, +d.min, +d.close]);
+  const c = rows.filter(d => d.close > 0).map(twRow);
   if (!c.length) throw new Error(`查無 ${sym} 的股價資料`);
-  try { store.set(key, { t: Date.now(), c }); } catch { /* 空間不足就不快取 */ }
-  return c.map(([t, o, h, l, cl]) => ({ t, o, h, l, c: cl, v: 0 }));
+  cacheSet(key, { t: Date.now(), c });
+  return c.map(fromRow);
+}
+async function twOlder(sym, firstT) {
+  const end = new Date(firstT - 86400e3).toISOString().slice(0, 10);
+  const start = new Date(firstT - 5 * 365 * 86400e3).toISOString().slice(0, 10);
+  const rows = await finmind({ dataset: 'TaiwanStockPrice', data_id: sym, start_date: start, end_date: end });
+  return rows.filter(d => d.close > 0).map(twRow).map(fromRow).filter(k => k.t < firstT);
+}
+// 寫入快取；瀏覽器空間不足時先清掉其他商品的 K 線快取再試一次
+function cacheSet(key, val) {
+  try { store.set(key, val); } catch {
+    Object.keys(localStorage).filter(k => /^(tw|td):/.test(k) && k !== key).forEach(k => localStorage.removeItem(k));
+    try { store.set(key, val); } catch { /* 仍然不足就不快取 */ }
+  }
 }
 async function twTickers(syms) {
   const res = await Promise.allSettled(syms.map(async s => {
@@ -242,22 +290,16 @@ async function tdSeries(sym, interval, size, ttl) {
   const key = `td:${sym}:${interval}`, hit = store.get(key, null);
   if (hit && Date.now() - hit.t < ttl) return hit.c;
   const j = await td(`/time_series?symbol=${encodeURIComponent(sym)}&interval=${interval}&outputsize=${size}&timezone=UTC&order=ASC`);
-  const c = (j.values || []).map(v => [tdTime(v.datetime), +v.open, +v.high, +v.low, +v.close]).sort((a, b) => a[0] - b[0]);
-  try { store.set(key, { t: Date.now(), c }); } catch { /* 空間不足就不快取 */ }
+  const c = (j.values || []).map(v => [tdTime(v.datetime), +v.open, +v.high, +v.low, +v.close, +v.volume || 0]).sort((a, b) => a[0] - b[0]);
+  cacheSet(key, { t: Date.now(), c });
   return c;
 }
 async function stockCandles(sym, interval, limit) {
-  const raw = interval === '1d' ? await tdSeries(sym, '1day', 400, 60 * 60_000) : await tdSeries(sym, '1h', 1500, 15 * 60_000);
-  let out = raw.map(([t, o, h, l, c]) => ({ t, o, h, l, c, v: 0 }));
-  if (interval === '4h') { // 由 1 小時線合併成 4 小時線
-    const ms = TF_MS['4h'], agg = [];
-    for (const k of out) {
-      const b = Math.floor(k.t / ms) * ms, last = agg.at(-1);
-      if (last && last.t === b) { last.h = Math.max(last.h, k.h); last.l = Math.min(last.l, k.l); last.c = k.c; }
-      else agg.push({ ...k, t: b });
-    }
-    out = agg;
-  }
+  const daily = interval === '1d' || interval === '1w';
+  // 一次請求只算 1 點額度，所以直接抓長一點的歷史：日線約 10 年、小時線約 1 年
+  const raw = daily ? await tdSeries(sym, '1day', 2500, 60 * 60_000) : await tdSeries(sym, '1h', 2000, 15 * 60_000);
+  let out = raw.map(fromRow);
+  if (interval === '4h' || interval === '1w') out = aggregate(out, interval);
   // 把最新報價併入最後一根 K 線
   const t = state.tickers[sym], last = out.at(-1);
   if (t && last) { last.c = t.price; last.h = Math.max(last.h, t.price); last.l = Math.min(last.l, t.price); }
@@ -545,6 +587,7 @@ $('#add-form').addEventListener('submit', async e => {
   if (sym) { $('#add-input').value = ''; selectSym(sym); }
 });
 function selectSym(sym) {
+  if (matchMedia('(max-width: 900px)').matches) $('#detail-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
   if (sym === state.selected) return;
   state.selected = sym; renderWatch(); loadDetail(); connectWS();
 }
@@ -621,14 +664,25 @@ $('#tf').addEventListener('click', e => {
   loadDetail(); connectWS();
 });
 
-const effTf = () => (isTW(state.selected) ? '1d' : state.tf); // 台股只有日線
+// 台股只有日線，選 1 小時 / 4 小時時改顯示日線
+const effTf = () => (isTW(state.selected) && (state.tf === '1h' || state.tf === '4h') ? '1d' : state.tf);
 function syncTfButtons() {
   const tw = isTW(state.selected);
-  document.querySelectorAll('#tf button').forEach(x => {
+  document.querySelectorAll('#tf button[data-tf]').forEach(x => {
     x.classList.toggle('on', x.dataset.tf === effTf());
-    x.disabled = tw && x.dataset.tf !== '1d';
+    x.disabled = tw && (x.dataset.tf === '1h' || x.dataset.tf === '4h');
     x.title = x.disabled ? '台股免費資料只有日線' : '';
   });
+}
+// 分析用：短期看小時線（台股用日線）、長期看日線
+async function analysisData(sym) {
+  const tf = effTf(), c = state.candles;
+  const [hourly, daily] = await Promise.all([
+    isTW(sym) ? null : tf === '1h' && c.length >= 300 ? c.slice(-300) : klines(sym, '1h', 300),
+    tf === '1d' && c.length >= 400 ? c.slice(-400) : klines(sym, '1d', 400),
+  ]);
+  state.daily = daily;
+  state.hourly = hourly || daily;
 }
 let detailToken = 0;
 async function loadDetail() {
@@ -636,21 +690,28 @@ async function loadDetail() {
   const sym = state.selected, token = ++detailToken;
   $('#detail-title').textContent = sym ? `${sym} / ${pairLabel(sym)}` : '—';
   if (!sym) return;
+  setChartMsg('載入中…');
   try {
     const tf = effTf();
-    const [chartC, hourly, daily] = await Promise.all([
-      klines(sym, tf, 300),
-      tf === '1h' || isTW(sym) ? null : klines(sym, '1h', 300),
-      tf === '1d' ? null : klines(sym, '1d', 400),
-    ]);
+    const chartC = await klines(sym, tf, 1000);
     if (token !== detailToken) return;
-    state.candles = chartC;
-    state.hourly = hourly || chartC;
-    state.daily = daily || chartC;
-    renderAnalysis(); drawChart(); renderDetailPrice();
+    state.candles = chartC; state.hasOlder = true;
+    drawChart(true); renderDetailPrice(); setChartMsg('');
+    await analysisData(sym);
+    if (token !== detailToken) return;
+    renderAnalysis(); drawForecast();
   } catch (e) {
+    if (token !== detailToken) return;
+    setChartMsg('');
     $('#short-card').innerHTML = `<p class="down">讀取資料失敗：${esc(e.message)}。請稍後再試。</p>`;
   }
+}
+// 每分鐘重算建議與預測（不重畫整張圖，保留使用者目前看的範圍）
+async function refreshAnalysis() {
+  const sym = state.selected; if (!sym || !state.candles.length) return;
+  try { await analysisData(sym); } catch { return; }
+  if (sym !== state.selected) return;
+  renderAnalysis(); drawForecast();
 }
 
 function renderDetailPrice() {
@@ -699,102 +760,129 @@ function renderAnalysis() {
     ['90 天後', project(dm, 90)],
   ];
   $('#forecast-card').innerHTML = `<h3>未來價格統計預測</h3>
-    <table class="fc-table">
+    <div class="tbl"><table class="fc-table">
       <thead><tr><th>時間</th><th>預估中位數</th><th>68% 機率區間</th><th>95% 機率區間</th><th>上漲機率</th></tr></thead>
       <tbody>${rows.map(([n, f]) => `<tr><td>${n}</td>
         <td class="${cl(f.mid - f.p)}">${fmt(f.mid)} <span class="muted">(${pct((f.mid / f.p - 1) * 100)})</span></td>
         <td>${fmt(f.lo1)} ～ ${fmt(f.hi1)}</td>
         <td>${fmt(f.lo2)} ～ ${fmt(f.hi2)}</td>
         <td>${(f.pUp * 100).toFixed(0)}%</td></tr>`).join('')}</tbody>
-    </table>
+    </table></div>
     <p class="note">模型：以近 90 根 K 棒的對數價格趨勢（打五折）加上近期波動率推算，日波動率約 ${(dm.sigma * 100).toFixed(2)}%。
     區間越寬代表不確定性越高；突發新聞、監管、資金流動都無法被模型預見，請把它當作「風險範圍」而不是目標價。</p>`;
 }
 
-/* ================= K 線圖 ================= */
-const canvas = $('#chart'), ctx = canvas.getContext('2d');
-let drawQueued = false;
-function queueDraw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(() => { drawQueued = false; drawChart(); }); } }
-window.addEventListener('resize', queueDraw);
-
-function drawChart() {
-  const all = state.candles; if (!all.length) return;
-  const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth, H = canvas.clientHeight;
-  canvas.width = W * dpr; canvas.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-
-  const closes = all.map(k => k.c);
-  const ma20 = sma(closes, 20), ma50 = sma(closes, 50);
-  const off = Math.max(0, all.length - VISIBLE_BARS);
-  const vis = all.slice(off);
-  const m = model(all);
-  const fc = Array.from({ length: FORECAST_BARS }, (_, i) => project(m, i + 1));
-
-  const padR = 70, padB = 22, padT = 10, plotW = W - padR, plotH = H - padB - padT;
-  let lo = Infinity, hi = -Infinity;
-  vis.forEach(k => { lo = Math.min(lo, k.l); hi = Math.max(hi, k.h); });
-  fc.forEach(f => { lo = Math.min(lo, f.lo2); hi = Math.max(hi, f.hi2); });
-  const padY = (hi - lo) * 0.05; lo -= padY; hi += padY;
-  const n = vis.length + FORECAST_BARS, bw = plotW / n;
-  const X = i => i * bw + bw / 2, Y = v => padT + plotH - ((v - lo) / (hi - lo)) * plotH;
-
-  // 格線與價格刻度
-  ctx.font = '11px sans-serif'; ctx.fillStyle = '#8b949e'; ctx.strokeStyle = '#21262d'; ctx.lineWidth = 1;
-  for (let i = 0; i <= 5; i++) {
-    const v = lo + ((hi - lo) * i) / 5, y = Y(v);
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke();
-    ctx.fillText(fmt(v), plotW + 6, y + 4);
-  }
-  // 時間刻度
-  const tfMs = TF_MS[effTf()];
-  const step = Math.ceil(n / 6);
-  for (let i = 0; i < n; i += step) {
-    const t = i < vis.length ? vis[i].t : vis.at(-1).t + (i - vis.length + 1) * tfMs;
-    const d = new Date(t);
-    const s = effTf() === '1d' ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:00`;
-    ctx.fillText(s, X(i) - 20, H - 6);
-  }
-
-  // 預測區間
-  const last = vis.length - 1, x0 = X(last), p0 = vis.at(-1).c;
-  const cone = (loK, hiK, color) => {
-    ctx.beginPath(); ctx.moveTo(x0, Y(p0));
-    fc.forEach((f, i) => ctx.lineTo(X(last + i + 1), Y(f[hiK])));
-    for (let i = fc.length - 1; i >= 0; i--) ctx.lineTo(X(last + i + 1), Y(fc[i][loK]));
-    ctx.closePath(); ctx.fillStyle = color; ctx.fill();
-  };
-  cone('lo2', 'hi2', 'rgba(160,120,255,.12)');
-  cone('lo1', 'hi1', 'rgba(160,120,255,.25)');
-  ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(190,160,255,.9)';
-  ctx.beginPath(); ctx.moveTo(x0, Y(p0)); fc.forEach((f, i) => ctx.lineTo(X(last + i + 1), Y(f.mid))); ctx.stroke();
-  ctx.setLineDash([]);
-
-  // K 線
-  const cw = Math.max(1, bw * 0.65);
-  vis.forEach((k, i) => {
-    const col = k.c >= k.o ? '#2ebd85' : '#f6465d';
-    ctx.strokeStyle = col; ctx.fillStyle = col;
-    ctx.beginPath(); ctx.moveTo(X(i), Y(k.h)); ctx.lineTo(X(i), Y(k.l)); ctx.stroke();
-    const y1 = Y(Math.max(k.o, k.c)), y2 = Y(Math.min(k.o, k.c));
-    ctx.fillRect(X(i) - cw / 2, y1, cw, Math.max(1, y2 - y1));
-  });
-
-  // 均線
-  const line = (arr, color) => {
-    ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath(); let started = false;
-    vis.forEach((_, i) => { const v = arr[off + i]; if (v == null) return; started ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); started = true; });
-    ctx.stroke(); ctx.lineWidth = 1;
-  };
-  line(ma20, '#f0b90b'); line(ma50, '#4aa3ff');
-
-  // 現價線
-  ctx.setLineDash([2, 3]); ctx.strokeStyle = '#8b949e';
-  ctx.beginPath(); ctx.moveTo(0, Y(p0)); ctx.lineTo(plotW, Y(p0)); ctx.stroke(); ctx.setLineDash([]);
-  ctx.fillStyle = p0 >= vis.at(-1).o ? '#2ebd85' : '#f6465d';
-  ctx.fillRect(plotW, Y(p0) - 9, padR, 18);
-  ctx.fillStyle = '#fff'; ctx.fillText(fmt(p0), plotW + 6, Y(p0) + 4);
+/* ================= K 線圖（可縮放、拖曳） =================
+   使用 TradingView Lightweight Charts（Apache-2.0）。滑鼠滾輪 / 雙指縮放、拖曳平移，拖到最左邊會自動載入更舊的資料 */
+const LWC = window.LightweightCharts;
+const TZ = -new Date().getTimezoneOffset() * 60;   // 圖表時間軸以 UTC 顯示，加上時差改成當地時間
+const T = ms => Math.floor(ms / 1000) + TZ;
+function fmtNum(p) {
+  if (p == null || !isFinite(p)) return '—';
+  const a = Math.abs(p), d = a >= 100 ? 2 : a >= 1 ? 4 : a >= 0.01 ? 5 : 8;
+  return p.toLocaleString('en-US', { minimumFractionDigits: Math.min(d, 2), maximumFractionDigits: d });
 }
+const fmtVol = v => (v >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : v.toFixed(0));
+const cv = { chart: null };
+function initChart() {
+  if (cv.chart || !LWC) return;
+  const el = $('#chart');
+  const chart = LWC.createChart(el, {
+    autoSize: true,
+    layout: { background: { type: 'solid', color: 'transparent' }, textColor: '#8b949e', fontSize: 11, attributionLogo: true },
+    grid: { vertLines: { color: 'rgba(42,49,60,.5)' }, horzLines: { color: 'rgba(42,49,60,.5)' } },
+    rightPriceScale: { borderColor: '#2a313c', scaleMargins: { top: 0.08, bottom: 0.2 } },
+    timeScale: { borderColor: '#2a313c', timeVisible: true, secondsVisible: false, rightOffset: 4 },
+    crosshair: { mode: LWC.CrosshairMode.Normal },
+    localization: { locale: 'zh-TW', priceFormatter: fmtNum },
+  });
+  const line = (color, style, width = 1) => chart.addLineSeries({ color, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  Object.assign(cv, {
+    chart,
+    candle: chart.addCandlestickSeries({ upColor: '#2ebd85', downColor: '#f6465d', borderVisible: false, wickUpColor: '#2ebd85', wickDownColor: '#f6465d' }),
+    vol: chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false }),
+    ma20: line('#f0b90b', LWC.LineStyle.Solid), ma50: line('#4aa3ff', LWC.LineStyle.Solid),
+    fc2h: line('rgba(160,120,255,.45)', LWC.LineStyle.Dotted), fc2l: line('rgba(160,120,255,.45)', LWC.LineStyle.Dotted),
+    fc1h: line('rgba(170,135,255,.8)', LWC.LineStyle.Dashed), fc1l: line('rgba(170,135,255,.8)', LWC.LineStyle.Dashed),
+    fcm: line('#c4a8ff', LWC.LineStyle.Dashed, 2),
+  });
+  chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
+  chart.subscribeCrosshairMove(p => renderLegend(p?.time != null ? p.seriesData.get(cv.candle) : null, p?.time));
+  chart.timeScale().subscribeVisibleLogicalRangeChange(r => { if (r && r.from < 15) loadOlder(); });
+}
+function setChartMsg(t) { const el = $('#chart-msg'); el.textContent = t; el.hidden = !t; }
+const toBar = (k, f) => ({ time: T(k.t), open: k.o * f, high: k.h * f, low: k.l * f, close: k.c * f });
+const toVol = k => ({ time: T(k.t), value: k.v, color: k.c >= k.o ? 'rgba(46,189,133,.35)' : 'rgba(246,70,93,.35)' });
+function maData(all, n, f) {
+  return sma(all.map(k => k.c), n).flatMap((v, i) => (v == null ? [] : [{ time: T(all[i].t), value: v * f }]));
+}
+// 重畫整張圖；reset = true 時把視窗移到最新的 120 根 K 棒
+function drawChart(reset = false) {
+  initChart();
+  const all = state.candles; if (!cv.chart || !all.length) return;
+  const range = reset ? null : cv.chart.timeScale().getVisibleLogicalRange();
+  const f = fx();
+  cv.candle.setData(all.map(k => toBar(k, f)));
+  cv.vol.setData(all.some(k => k.v > 0) ? all.map(toVol) : []);
+  cv.ma20.setData(maData(all, 20, f)); cv.ma50.setData(maData(all, 50, f));
+  drawForecast();
+  if (reset) cv.chart.timeScale().setVisibleLogicalRange({ from: all.length - 120, to: all.length + FORECAST_BARS / 2 });
+  else if (range) cv.chart.timeScale().setVisibleLogicalRange(range);
+  renderLegend();
+}
+// 預測區間：中位數（粗虛線）、68%（虛線）、95%（點線）
+function drawForecast() {
+  const all = state.candles; if (!cv.chart || all.length < 30) return;
+  const m = model(all), ms = TF_MS[effTf()], last = all.at(-1), f = fx();
+  const fc = Array.from({ length: FORECAST_BARS }, (_, i) => project(m, i + 1));
+  const pts = key => [{ time: T(last.t), value: last.c * f }, ...fc.map((p, i) => ({ time: T(last.t + (i + 1) * ms), value: p[key] * f }))];
+  cv.fcm.setData(pts('mid')); cv.fc1h.setData(pts('hi1')); cv.fc1l.setData(pts('lo1')); cv.fc2h.setData(pts('hi2')); cv.fc2l.setData(pts('lo2'));
+}
+// 即時更新最後一根 K 棒（不重設使用者的縮放 / 位置）
+let drawQueued = false;
+function queueDraw() {
+  if (drawQueued) return; drawQueued = true;
+  requestAnimationFrame(() => {
+    drawQueued = false;
+    const all = state.candles, k = all.at(-1); if (!cv.chart || !k) return;
+    const f = fx();
+    try {
+      cv.candle.update(toBar(k, f));
+      if (k.v > 0) cv.vol.update(toVol(k));
+      for (const [s, n] of [[cv.ma20, 20], [cv.ma50, 50]]) if (all.length >= n) s.update({ time: T(k.t), value: all.slice(-n).reduce((a, x) => a + x.c, 0) / n * f });
+    } catch { drawChart(); }
+    renderLegend();
+  });
+}
+// 圖表左上角：游標所在（或最新）K 棒的開高低收
+function renderLegend(bar, time) {
+  const el = $('#chart-legend'), all = state.candles; if (!all.length) { el.innerHTML = ''; return; }
+  let i = all.length - 1;
+  if (bar && time != null) { const t = (time - TZ) * 1000; i = all.findIndex(k => k.t === t); if (i < 0) i = all.length - 1; }
+  const k = all[i], prev = all[i - 1], f = fx(), ch = prev ? (k.c / prev.c - 1) * 100 : 0;
+  const d = new Date(k.t), daily = effTf() === '1d' || effTf() === '1w';
+  const ds = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}${daily ? '' : ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')}`;
+  const c = k.c >= k.o ? 'up' : 'down';
+  try { el.style.right = cv.chart.priceScale('right').width() + 8 + 'px'; } catch { /* 圖表尚未建立 */ }
+  el.innerHTML = `<span class="muted">${ds}</span> 開<b class="${c}">${fmtNum(k.o * f)}</b> 高<b class="${c}">${fmtNum(k.h * f)}</b> 低<b class="${c}">${fmtNum(k.l * f)}</b> 收<b class="${c}">${fmtNum(k.c * f)}</b> <span class="${cl(ch)}">${pct(ch)}</span>${k.v ? ` <span class="muted">量 ${fmtVol(k.v)}</span>` : ''}`;
+}
+// 拖到最左邊時往前載入更舊的資料
+async function loadOlder() {
+  if (state.loadingOlder || !state.hasOlder || !state.candles.length) return;
+  const sym = state.selected, tf = effTf(), first = state.candles[0].t;
+  state.loadingOlder = true; setChartMsg('載入更早的資料…');
+  try {
+    const older = (await olderKlines(sym, tf, first)).filter(k => k.t < first);
+    if (sym !== state.selected || tf !== effTf()) return;
+    if (!older.length) { state.hasOlder = false; return; }
+    const r = cv.chart.timeScale().getVisibleLogicalRange();
+    state.candles = [...older, ...state.candles];
+    drawChart();
+    if (r) cv.chart.timeScale().setVisibleLogicalRange({ from: r.from + older.length, to: r.to + older.length });
+  } catch { state.hasOlder = false; }
+  finally { state.loadingOlder = false; setChartMsg(''); }
+}
+$('#chart-reset').addEventListener('click', () => drawChart(true));
 
 /* ================= 持倉 ================= */
 function renderHoldings() {
@@ -815,6 +903,8 @@ function renderHoldings() {
       <td><button class="x" data-hdel="${r.sym}" title="刪除">✕</button></td></tr>`).join('')
     : '<tr><td colspan="8" class="muted" style="text-align:center">尚未新增持倉，請在上方輸入代號、數量與平均成本</td></tr>';
   const pl = total - totalCost;
+  if (rows.length && rows.every(r => r.price != null)) recordHistory(total / rate(), totalCost / rate());
+  renderHistory();
   $('#tot-val').textContent = rows.length ? money(total) : '—';
   $('#tot-pl').innerHTML = rows.length ? `<span class="${cl(pl)}">${money(pl)} (${pct(totalCost ? (total / totalCost - 1) * 100 : 0)})</span>` : '—';
 }
@@ -830,6 +920,169 @@ $('#hold-table').addEventListener('click', e => {
   const b = e.target.closest('[data-hdel]'); if (!b) return;
   delete state.holdings[b.dataset.hdel]; store.set('holdings', state.holdings); renderHoldings();
 });
+
+/* ---------- 總資產走勢（每天記錄一筆） ---------- */
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+let histSavedAt = 0;
+function recordHistory(v, c) { // v、c 以美元記錄
+  const d = today(), had = !!state.history[d];
+  state.history[d] = { v: +v.toFixed(2), c: +c.toFixed(2) };
+  if (!had || Date.now() - histSavedAt > 10 * 60_000) { histSavedAt = Date.now(); store.set('history', state.history); }
+}
+const hv = { chart: null };
+function renderHistory() {
+  const days = Object.keys(state.history).sort(), box = $('#history-box');
+  if (!days.length) { box.hidden = true; return; }
+  box.hidden = false;
+  $('#history-note').textContent = days.length < 2
+    ? '已開始記錄總資產，每天記錄一筆，之後就能看到走勢。登入後換裝置也看得到。'
+    : `共 ${days.length} 天的紀錄（${days[0]} 起）。紫線為市值、灰線為投入成本；台幣金額以目前匯率換算。`;
+  $('#history-chart').hidden = days.length < 2;
+  if (!LWC || days.length < 2) return;
+  if (!hv.chart) {
+    hv.chart = LWC.createChart($('#history-chart'), {
+      autoSize: true,
+      layout: { background: { type: 'solid', color: 'transparent' }, textColor: '#8b949e', fontSize: 11, attributionLogo: false },
+      grid: { vertLines: { visible: false }, horzLines: { color: 'rgba(42,49,60,.5)' } },
+      rightPriceScale: { borderColor: '#2a313c' }, timeScale: { borderColor: '#2a313c' },
+      localization: { locale: 'zh-TW', priceFormatter: v => money(v) },
+    });
+    hv.val = hv.chart.addAreaSeries({ lineColor: '#a078ff', topColor: 'rgba(160,120,255,.35)', bottomColor: 'rgba(160,120,255,0)', lineWidth: 2, priceLineVisible: false });
+    hv.cost = hv.chart.addLineSeries({ color: '#8b949e', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  }
+  const f = rate(), key = `${days.length}|${days[0]}|${JSON.stringify(state.history[days.at(-1)])}|${state.cur}`;
+  if (hv.key === key) return; hv.key = key;
+  hv.val.setData(days.map(d => ({ time: d, value: state.history[d].v * f })));
+  hv.cost.setData(days.map(d => ({ time: d, value: state.history[d].c * f })));
+  hv.chart.timeScale().fitContent();
+}
+
+/* ================= 註冊 / 登入與雲端同步 =================
+   登入功能由 auth.js（Firebase）提供；這裡負責把資料合併、套用與上傳 */
+const cloud = { user: null, applying: false, timer: null };
+function cloudPayload() {
+  return { watch: state.watch, holdings: state.holdings, alerts: state.alerts, src: state.src, cur: state.cur,
+    tdKey: state.tdKey, manualRate: state.manualRate, history: state.history };
+}
+function cloudDirty() {
+  if (!cloud.user || cloud.applying) return;
+  clearTimeout(cloud.timer);
+  setSync('saving');
+  cloud.timer = setTimeout(async () => {
+    try { await window.cloudApi.save(cloudPayload()); setSync('ok'); } catch (e) { setSync('error', e.message); }
+  }, 1500);
+}
+function setSync(st, msg) {
+  const el = $('#sync-status');
+  el.textContent = { ok: '☁ 已同步', saving: '☁ 同步中…', error: '⚠ 同步失敗', off: '' }[st] || '';
+  el.title = msg || '';
+  el.className = 'sync ' + st;
+}
+// 把雲端資料套用到畫面上；merge = true 時與這台裝置原本的資料合併（第一次登入時）
+async function applyCloud(d, merge) {
+  const L = cloudPayload();
+  const next = merge ? {
+    watch: [...new Set([...(d.watch || []), ...L.watch])],
+    holdings: { ...L.holdings, ...(d.holdings || {}) },
+    alerts: [...(d.alerts || []), ...L.alerts.filter(a => !(d.alerts || []).some(x => x.id === a.id))],
+    src: { ...L.src, ...(d.src || {}) },
+    cur: d.cur || L.cur, tdKey: d.tdKey || L.tdKey, manualRate: d.manualRate ?? L.manualRate,
+    history: { ...L.history, ...(d.history || {}) },
+  } : { ...L, ...d };
+  cloud.applying = true;
+  for (const k of SYNC_KEYS) { state[k] = next[k] ?? state[k]; store.set(k, state[k]); }
+  cloud.applying = false;
+  for (const s of [...Object.keys(state.holdings), ...state.alerts.map(a => a.sym)]) if (!state.watch.includes(s)) state.watch.push(s);
+  if (state.manualRate) state.twd = state.manualRate;
+  if (!state.watch.includes(state.selected)) state.selected = state.watch[0] || null;
+  hv.key = null;
+  applyCurrency();
+  try { await tickers24h(state.watch); } catch { /* 個別商品失敗不影響 */ }
+  rerenderAll(); connectWS(); refreshAllSignals();
+  if (merge || JSON.stringify(L.watch) !== JSON.stringify(state.watch)) loadDetail();
+}
+window.cloudHooks = {
+  // 登入成功：這台裝置第一次登入這個帳號時，合併雲端與本機資料；之後以雲端資料為準
+  async onSignIn(user, data) {
+    cloud.user = user; renderAuth();
+    const first = localStorage.getItem('cloudUid') !== user.uid;
+    await applyCloud(data || {}, first || !data);
+    localStorage.setItem('cloudUid', user.uid);
+    try { await window.cloudApi.save(cloudPayload()); setSync('ok'); } catch (e) { setSync('error', e.message); }
+  },
+  // 其他裝置改了資料
+  onRemote(data) { if (cloud.user) applyCloud(data, false); },
+  onSignOut() {
+    const was = cloud.user; cloud.user = null; renderAuth(); setSync('off');
+    if (was) { // 登出後清除這台裝置上的個人資料，避免共用電腦外洩
+      SYNC_KEYS.forEach(k => localStorage.removeItem(k));
+      localStorage.removeItem('cloudUid');
+      Object.keys(localStorage).filter(k => /^(td|tw):/.test(k)).forEach(k => localStorage.removeItem(k));
+      location.reload();
+    }
+  },
+  onError(msg) { setSync('error', msg); },
+};
+function renderAuth() {
+  const b = $('#auth-btn');
+  if (cloud.user) { b.textContent = '👤 ' + (cloud.user.displayName || cloud.user.email || '已登入'); b.classList.add('in'); }
+  else { b.textContent = '登入 / 註冊'; b.classList.remove('in'); }
+}
+
+/* ---------- 登入視窗 ---------- */
+const authMsgs = {
+  'auth/invalid-email': 'Email 格式不正確', 'auth/missing-password': '請輸入密碼',
+  'auth/email-already-in-use': '這個 Email 已經註冊過，請直接登入', 'auth/weak-password': '密碼至少需要 6 個字元',
+  'auth/invalid-credential': 'Email 或密碼錯誤', 'auth/wrong-password': 'Email 或密碼錯誤', 'auth/user-not-found': '找不到這個帳號，請先註冊',
+  'auth/too-many-requests': '嘗試次數太多，請稍後再試', 'auth/network-request-failed': '網路連線失敗，請稍後再試',
+  'auth/popup-blocked': '瀏覽器擋住了登入視窗，請允許彈出視窗後再試', 'auth/popup-closed-by-user': '登入視窗已關閉',
+  'auth/operation-not-allowed': '網站尚未啟用這種登入方式（請到 Firebase 主控台啟用）',
+  'auth/unauthorized-domain': '這個網址尚未加入 Firebase 的授權網域',
+};
+const authErr = e => authMsgs[e?.code] || e?.message || '發生錯誤，請稍後再試';
+let authMode = 'in';
+function openAuth() {
+  const m = $('#auth-modal'); m.hidden = false;
+  const ready = !!window.cloudApi?.ready;
+  $('#auth-form').hidden = !ready || !!cloud.user;
+  $('#auth-user').hidden = !cloud.user;
+  $('#auth-off').hidden = ready || !!cloud.user;
+  if (cloud.user) $('#auth-who').textContent = cloud.user.email || cloud.user.displayName || '';
+  $('#auth-err').textContent = '';
+  setAuthMode(authMode);
+}
+function setAuthMode(mode) {
+  authMode = mode;
+  document.querySelectorAll('#auth-tabs button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  $('#auth-submit').textContent = mode === 'in' ? '登入' : '註冊';
+  $('#auth-pw').autocomplete = mode === 'in' ? 'current-password' : 'new-password';
+  $('#auth-forgot').hidden = mode !== 'in';
+}
+$('#auth-btn').addEventListener('click', openAuth);
+$('#auth-close').addEventListener('click', () => ($('#auth-modal').hidden = true));
+$('#auth-modal').addEventListener('click', e => { if (e.target.id === 'auth-modal') e.target.hidden = true; });
+$('#auth-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-mode]'); if (b) setAuthMode(b.dataset.mode); });
+async function authRun(fn, okMsg) {
+  const err = $('#auth-err'); err.textContent = ''; err.className = 'auth-err';
+  document.querySelectorAll('#auth-modal button').forEach(b => (b.disabled = true));
+  try {
+    await fn();
+    if (okMsg) { err.textContent = okMsg; err.className = 'auth-err ok'; } else $('#auth-modal').hidden = true;
+  } catch (e) { err.textContent = authErr(e); }
+  finally { document.querySelectorAll('#auth-modal button').forEach(b => (b.disabled = false)); }
+}
+$('#auth-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const email = $('#auth-email').value.trim(), pw = $('#auth-pw').value;
+  authRun(() => (authMode === 'in' ? window.cloudApi.signIn(email, pw) : window.cloudApi.signUp(email, pw)));
+});
+$('#auth-google').addEventListener('click', () => authRun(() => window.cloudApi.google()));
+$('#auth-forgot').addEventListener('click', () => {
+  const email = $('#auth-email').value.trim();
+  if (!email) { $('#auth-err').textContent = '請先輸入 Email，再按「忘記密碼」'; return; }
+  authRun(() => window.cloudApi.reset(email), '已寄出重設密碼的信，請到信箱查看');
+});
+$('#auth-logout').addEventListener('click', () => authRun(() => window.cloudApi.signOut()));
 
 /* ================= 即時串流（WebSocket） ================= */
 function connectWS() {
@@ -854,7 +1107,7 @@ function connectWS() {
       const k = data.k, bar = { t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v };
       const c = state.candles;
       if (c.length && c.at(-1).t === bar.t) c[c.length - 1] = bar;
-      else if (c.length && bar.t > c.at(-1).t) { c.push(bar); c.shift(); }
+      else if (c.length && bar.t > c.at(-1).t) c.push(bar);
       queueDraw();
     }
   };
@@ -927,6 +1180,7 @@ function applyCurrency() {
   rerenderAll();
 }
 function rerenderAll() {
+  hv.key = null;
   renderWatch(); renderHoldings(); renderAlerts(); renderRateInfo();
   if (state.selected) $('#detail-title').textContent = `${state.selected} / ${pairLabel(state.selected)}`;
   if (state.candles.length) { renderDetailPrice(); drawChart(); }
@@ -1041,7 +1295,7 @@ $('#alert-table').addEventListener('click', e => {
   loadDetail();
   connectWS();
   refreshAllSignals();
-  setInterval(() => { if (state.selected) loadDetail(); }, 60_000);       // 每分鐘重算建議與預測
+  setInterval(refreshAnalysis, 60_000);                                   // 每分鐘重算建議與預測
   setInterval(refreshAllSignals, 10 * 60_000);                             // 每 10 分鐘更新清單訊號
   setInterval(loadRate, 30 * 60_000);                                      // 每 30 分鐘更新匯率
   // CoinGecko 幣種每分鐘、美股開盤時每 5 分鐘更新價格，並把最新價併入目前的 K 線
@@ -1053,9 +1307,9 @@ $('#alert-table').addEventListener('click', e => {
     renderHoldings(); renderAlerts();
     const sel = state.selected, t = state.tickers[sel], c = state.candles;
     if (syms.includes(sel) && t && c.length) {
-      const ms = TF_MS[state.tf], b = Math.floor(Date.now() / ms) * ms, last = c.at(-1);
+      const b = bucketOf(Date.now(), effTf()), last = c.at(-1);
       if (last.t === b || isEquity(sel)) { last.c = t.price; last.h = Math.max(last.h, t.price); last.l = Math.min(last.l, t.price); }
-      else if (b > last.t) { c.push({ t: b, o: last.c, h: Math.max(last.c, t.price), l: Math.min(last.c, t.price), c: t.price, v: 0 }); c.shift(); }
+      else if (b > last.t) c.push({ t: b, o: last.c, h: Math.max(last.c, t.price), l: Math.min(last.c, t.price), c: t.price, v: 0 });
       renderDetailPrice(); queueDraw();
     }
   };

@@ -2,7 +2,10 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0e1117" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 看盤與分析</title>
 <link rel="stylesheet" href="style.css" />
 </head>
@@ -10,6 +13,8 @@
 <header>
   <h1>加密貨幣 · 美股 · 台股 看盤與分析</h1>
   <div class="head-right">
+    <span id="sync-status" class="sync off"></span>
+    <button id="auth-btn">登入 / 註冊</button>
     <div class="tf" id="cur-toggle">
       <button data-cur="USDT">USDT</button>
       <button data-cur="TWD">台幣 TWD</button>
@@ -35,10 +40,12 @@
       </form>
     </div>
     <p id="td-wait" class="note" hidden>⏳ 美股免費額度每分鐘 8 次，資料排隊載入中，請稍候…</p>
+    <div class="tbl">
     <table id="watch-table">
-      <thead><tr><th>商品</th><th>價格 (<span class="cur">USDT</span>)</th><th>漲跌</th><th>長期訊號</th><th></th></tr></thead>
+      <thead><tr><th>商品</th><th>價格 (<span class="cur">USDT</span>)</th><th>漲跌</th><th class="col-sig">長期訊號</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
+    </div>
   </section>
 
   <section class="panel" id="detail-panel">
@@ -48,6 +55,8 @@
         <button data-tf="1h" class="on">1 小時</button>
         <button data-tf="4h">4 小時</button>
         <button data-tf="1d">日線</button>
+        <button data-tf="1w">週線</button>
+        <button id="chart-reset" title="回到最新的 K 線">⟲</button>
       </div>
     </div>
     <div class="price-line">
@@ -55,11 +64,18 @@
       <span id="detail-change"></span>
       <span id="detail-src" class="muted"></span>
     </div>
-    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+    <div class="chart-wrap">
+      <div id="chart"></div>
+      <div id="chart-legend"></div>
+      <div id="chart-msg" hidden></div>
+    </div>
     <div class="legend">
       <span><i style="background:#f0b90b"></i>MA20</span>
       <span><i style="background:#4aa3ff"></i>MA50</span>
-      <span><i style="background:rgba(160,120,255,.6)"></i>預測區間 (1σ / 2σ)</span>
+      <span><i style="background:#c4a8ff"></i>預測中位數</span>
+      <span><i class="dash" style="border-color:rgba(170,135,255,.8)"></i>68% 區間</span>
+      <span><i class="dot" style="border-color:rgba(160,120,255,.6)"></i>95% 區間</span>
+      <span class="hint">滾輪 / 雙指縮放，拖曳查看過去資料</span>
     </div>
 
     <div class="advice-grid">
@@ -80,12 +96,19 @@
         <button type="submit">新增 / 更新</button>
       </form>
     </div>
+    <div class="tbl">
     <table id="hold-table">
-      <thead><tr><th>幣種</th><th>數量</th><th>成本</th><th>現價</th><th>市值</th><th>損益</th><th>佔比</th><th></th></tr></thead>
+      <thead><tr><th>商品</th><th>數量</th><th>成本</th><th>現價</th><th>市值</th><th>損益</th><th>佔比</th><th></th></tr></thead>
       <tbody></tbody>
       <tfoot><tr><td colspan="4">合計</td><td id="tot-val">—</td><td id="tot-pl">—</td><td></td><td></td></tr></tfoot>
     </table>
-    <p class="note">持倉資料只存在你自己的瀏覽器（localStorage），不會上傳到任何地方。</p>
+    </div>
+    <div id="history-box" hidden>
+      <h3 class="sub">總資產走勢</h3>
+      <div id="history-chart"></div>
+      <p id="history-note" class="note"></p>
+    </div>
+    <p class="note">未登入時，資料只存在這台裝置的瀏覽器；<b>登入後會同步到你的帳號</b>，換手機或電腦登入都看得到。</p>
   </section>
 
   <section class="panel" id="alert-panel">
@@ -102,17 +125,53 @@
         <button type="submit">新增通知</button>
       </form>
     </div>
+    <div class="tbl">
     <table id="alert-table">
-      <thead><tr><th>幣種</th><th>條件</th><th>現價 / 24h</th><th>狀態</th><th></th></tr></thead>
+      <thead><tr><th>商品</th><th>條件</th><th>現價 / 漲跌</th><th>狀態</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
+    </div>
     <p class="note">通知會以瀏覽器桌面通知 + 提示音 + 頁面提示跳出，觸發後自動暫停（可按「重新啟用」）。<b>網頁需要保持開啟</b>（可放在背景分頁）才能收到通知。</p>
   </section>
 </main>
 
 <div id="toasts"></div>
-<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美股：Twelve Data（開盤時約每 5 分鐘更新）；台股：FinMind（日線，收盤後更新，以台幣計價）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。</footer>
+<footer>資料來源：Binance 公開行情 API（即時）、CoinGecko（Binance 沒有的幣種，約每分鐘更新）；美股：Twelve Data（開盤時約每 5 分鐘更新）；台股：FinMind（日線，收盤後更新，以台幣計價）；美元/台幣匯率：open.er-api.com。台幣價格以 1 USDT ≈ 1 美元換算，與台灣交易所的實際 USDT 報價可能略有差異。
+  圖表：<a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a>（Apache-2.0）。</footer>
 
+<div id="auth-modal" class="modal" hidden>
+  <div class="modal-box" role="dialog" aria-labelledby="auth-title">
+    <button id="auth-close" class="x modal-x" aria-label="關閉">✕</button>
+    <h2 id="auth-title">帳號</h2>
+    <div id="auth-off" hidden>
+      <p>網站目前尚未啟用註冊 / 登入服務，資料只會存在這台裝置。</p>
+      <p class="note">網站管理者：請依 README 的「設定註冊 / 登入」建立 Firebase 專案，並把設定填入 <code>firebase-config.js</code>。</p>
+    </div>
+    <form id="auth-form" hidden>
+      <div id="auth-tabs" class="tf">
+        <button type="button" data-mode="in" class="on">登入</button>
+        <button type="button" data-mode="up">註冊</button>
+      </div>
+      <label>Email<input id="auth-email" type="email" autocomplete="email" required /></label>
+      <label>密碼<input id="auth-pw" type="password" minlength="6" autocomplete="current-password" required /></label>
+      <button id="auth-submit" type="submit" class="primary">登入</button>
+      <button id="auth-forgot" type="button" class="link">忘記密碼？</button>
+      <div class="or">或</div>
+      <button id="auth-google" type="button">使用 Google 帳號登入</button>
+      <p class="note">登入後，自選清單、持倉、價格通知、總資產紀錄與設定會同步到你的帳號。</p>
+    </form>
+    <div id="auth-user" hidden>
+      <p>目前登入：<b id="auth-who"></b></p>
+      <p class="note">資料會自動同步。登出後，這台裝置上的個人資料會被清除（帳號裡的資料不會消失）。</p>
+      <button id="auth-logout" type="button">登出</button>
+    </div>
+    <p id="auth-err" class="auth-err"></p>
+  </div>
+</div>
+
+<script src="vendor/lightweight-charts.standalone.production.js"></script>
+<script src="firebase-config.js"></script>
 <script src="app.js"></script>
+<script type="module" src="auth.js"></script>
 </body>
 </html>
