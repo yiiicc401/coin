@@ -105,11 +105,16 @@
     </div>
 
     <form id="order-form" autocomplete="off">
+      <div id="ord-mode" class="seg mode">
+        <button type="button" data-mode="spot" class="on">現貨</button>
+        <button type="button" data-mode="margin">合約</button>
+      </div>
       <div id="ord-side" class="seg">
         <button type="button" data-side="buy" class="buy on">買進</button>
         <button type="button" data-side="sell" class="sell">賣出</button>
       </div>
       <input id="ord-sym" placeholder="代號，例如 BTC、NVDA" maxlength="40" />
+      <select id="ord-lev" title="槓桿倍數" hidden><option value="10">10x</option></select>
       <select id="ord-type">
         <option value="market">市價單</option>
         <option value="limit">限價單</option>
@@ -131,11 +136,20 @@
       <button type="button" data-tab="ord" id="tab-ord">委託中</button>
       <button type="button" data-tab="trade">成交紀錄</button>
     </div>
-    <div id="tab-pos-box" class="tbl">
+    <div id="tab-pos-box">
+      <div class="tbl">
       <table id="pos-table">
         <thead><tr><th>商品</th><th>數量</th><th>均價</th><th>現價</th><th>市值</th><th>未實現損益</th><th>佔比</th><th></th></tr></thead>
         <tbody></tbody>
       </table>
+      </div>
+      <div id="mpos-box" class="tbl" hidden>
+        <h3 class="sub">合約 / 信用交易</h3>
+        <table id="mpos-table">
+          <thead><tr><th>商品</th><th>方向</th><th>數量</th><th>開倉價</th><th>現價</th><th>強平價</th><th>保證金</th><th>未實現損益 (ROE)</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </div>
     <div id="tab-ord-box" class="tbl" hidden>
       <table id="ord-table">
@@ -155,7 +169,7 @@
       <div id="history-chart"></div>
       <p id="history-note" class="note"></p>
     </div>
-    <p class="note">這是<b>模擬交易</b>：使用虛擬資金，以網站上的即時 / 最新報價成交，不會真的下單。美股只在正規交易時段（美東 9:30–16:00）成交；台股以最近收盤價成交。登入後帳戶會同步到你的帳號。</p>
+    <p class="note">這是<b>模擬交易</b>：使用虛擬資金，以網站上的即時 / 最新報價成交，不會真的下單。美股只在正規交易時段（美東 9:30–16:00）成交；台股以最近收盤價成交。<b>合約</b>為逐倉：加密貨幣最高 100 倍（維持保證金 0.5%）、美股最高 2 倍（維持保證金 做多 25% / 放空 30%），碰到強平價會強制平倉、損失該倉位保證金；不計資金費率與借券費。登入後帳戶會同步到你的帳號。</p>
   </section>
 
   <section class="panel" id="alert-panel">
@@ -264,6 +278,7 @@
         <label>美股<input id="ps-us" type="number" step="any" min="0" /></label>
         <label>台股買進<input id="ps-twbuy" type="number" step="any" min="0" /></label>
         <label>台股賣出（含證交稅）<input id="ps-twsell" type="number" step="any" min="0" /></label>
+        <label>加密貨幣合約<input id="ps-fut" type="number" step="any" min="0" /></label>
       </div>
       <button type="submit" class="primary">儲存手續費</button>
       <h3 class="sub">重設帳戶</h3>
