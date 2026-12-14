@@ -20,6 +20,10 @@ const TD_PER_MIN = 8;
 // 美股即時報價：Finnhub（需免費 API 金鑰，WebSocket 即時成交 + 每分鐘 60 次 REST）
 const FH = 'https://finnhub.io/api/v1';
 const FH_WS = 'wss://ws.finnhub.io?token=';
+// 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
+const US_API = (window.API_BASE || '').replace(/\/+$/, '');
+const hasUS = () => !!US_API;
+const APP_VERSION = '20261215d'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -279,13 +283,13 @@ function tdWaiting(d) {
   tdWaitN = Math.max(0, tdWaitN + d);
   const el = $('#td-wait'); if (el) el.hidden = tdWaitN === 0;
 }
-async function td(path, cost = 1) {
-  if (!state.tdKey) throw new Error('尚未設定美股金鑰，請按右上角「美股金鑰」');
-  if (cost) await tdBudget(cost);
-  const r = await fetch(`${TD}${path}&apikey=${encodeURIComponent(state.tdKey)}`);
-  const j = await r.json();
+async function td(path) {
+  if (!hasUS()) throw new Error('美股資料服務尚未設定');
+  const r = await fetch(`${US_API}/api/td${path}`);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok && j.error) throw new Error(j.error);
   if (j.status === 'error') {
-    if (j.code === 401) throw new Error('Twelve Data 金鑰無效，請按右上角「美股金鑰」重新設定');
+    if (j.code === 401) throw new Error('美股資料服務的金鑰無效，請通知網站管理員');
     if (j.code === 429) throw new Error('美股資料今日或本分鐘的免費額度已用完，請稍後再試');
     throw new Error(j.message || `Twelve Data 錯誤 ${j.code}`);
   }
@@ -314,14 +318,14 @@ async function stockCandles(sym, interval, limit) {
 }
 async function stockTickers(syms) {
   if (!syms.length) return;
-  if (state.fhKey) { // 優先用 Finnhub 即時報價，失敗或沒有的再用 Twelve Data
-    try { await fhQuotes(syms); } catch (e) { if (!state.tdKey) throw e; }
-    syms = syms.filter(s => !state.tickers[s]);
-    if (!syms.length || !state.tdKey) return;
-  }
+  if (!hasUS()) return;
+  // 優先用 Finnhub 即時報價，失敗或沒有的再用 Twelve Data
+  try { await fhQuotes(syms); } catch { /* 改用 Twelve Data */ }
+  syms = syms.filter(s => !state.tickers[s]);
+  if (!syms.length) return;
   for (let i = 0; i < syms.length; i += TD_PER_MIN) { // 一次報價每檔算 1 點額度
     const part = syms.slice(i, i + TD_PER_MIN);
-    let j = await td(`/quote?symbol=${encodeURIComponent(part.join(','))}`, part.length);
+    let j = await td(`/quote?symbol=${encodeURIComponent(part.join(','))}`);
     if (j.symbol) j = { [j.symbol]: j };
     for (const s of part) {
       const d = j[s];
@@ -330,8 +334,8 @@ async function stockTickers(syms) {
   }
 }
 async function stockSearch(q) {
-  const k = state.tdKey ? `&apikey=${encodeURIComponent(state.tdKey)}` : '';
-  const r = await fetch(`${TD}/symbol_search?symbol=${encodeURIComponent(q)}&outputsize=30${k}`);
+  if (!hasUS()) return [];
+  const r = await fetch(`${US_API}/api/td/symbol_search?symbol=${encodeURIComponent(q)}&outputsize=30`);
   const j = await r.json();
   const US = /^(NASDAQ|NYSE|NYSE ARCA|NYSE AMERICAN|AMEX|CBOE|BATS)$/i;
   const seen = new Set();
@@ -349,8 +353,10 @@ function usMarketOpen() {
 }
 /* ---------- 美股即時（Finnhub） ---------- */
 async function fh(path) {
-  const r = await fetch(`${FH}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(state.fhKey)}`);
-  if (r.status === 401) throw new Error('Finnhub 金鑰無效，請按右上角「美股金鑰」重新設定');
+  if (!hasUS()) throw new Error('美股資料服務尚未設定');
+  const r = await fetch(`${US_API}/api/fh${path}`);
+  if (r.status === 503) throw new Error((await r.json().catch(() => ({}))).error || '美股資料服務尚未設定');
+  if (r.status === 401) throw new Error('美股資料服務的金鑰無效，請通知網站管理員');
   if (r.status === 403) throw new Error('此資料不在 Finnhub 免費方案內');
   if (r.status === 429) throw new Error('Finnhub 請求太頻繁，請稍後再試');
   if (!r.ok) throw new Error(`Finnhub HTTP ${r.status}`);
@@ -366,7 +372,7 @@ async function fhQuotes(syms) {
   if (res.length && res.every(r => r.status === 'rejected')) throw res[0].reason;
 }
 async function fhStatus() {
-  if (!state.fhKey) return;
+  if (!hasUS()) return;
   try { const j = await fh('/stock/market-status?exchange=US'); state.usStatus = { isOpen: !!j.isOpen, session: j.session || null, t: Date.now() }; }
   catch { /* 沿用時間判斷 */ }
 }
@@ -377,8 +383,9 @@ const usSessionLabel = () => {
 // WebSocket：訂閱自選清單中的美股，收到成交就更新價格
 const fhws = { ws: null, subs: new Set(), retry: 0 };
 function connectFH() {
+  // 改由伺服器代查後不使用瀏覽器直連的 WebSocket（金鑰不能放在網頁上），改為約每 15 秒更新
   const want = state.watch.filter(isStock);
-  if (!state.fhKey || !want.length) {
+  if (!state.fhKey || !want.length || hasUS()) {
     if (fhws.ws) { fhws.ws.onclose = null; fhws.ws.close(); fhws.ws = null; }
     return;
   }
@@ -614,7 +621,7 @@ async function addSymbol(input, pick) {
     if (srcType(sym) !== (src?.type || 'binance') || (src?.id && src.id !== geckoId(sym))) { alert(`清單裡已經有代號 ${sym}（不同的商品），同代號只能加入一個。`); return null; }
     return sym;
   }
-  if (src?.type === 'stock' && !state.tdKey && !state.fhKey) { openKeys(`${sym} 是美股，需要先設定免費的 API 金鑰，設定好後再加入一次。`); return null; }
+  if (src?.type === 'stock' && !hasUS()) { alert(`${sym} 是美股，但網站的美股資料服務目前無法使用，請稍後再試。`); return null; }
   const old = state.src[sym];
   try {
     if (src) state.src[sym] = src; else delete state.src[sym];
@@ -801,8 +808,8 @@ function renderDetailPrice() {
   $('#detail-src').textContent = isTW(state.selected) ? `${twName(state.selected)} · 資料來源：FinMind（日線，每個交易日收盤後更新）`
     : isGecko(state.selected) ? '資料來源：CoinGecko（約每分鐘更新）'
     : isStock(state.selected) ? (fhLive() ? `美股${usSessionLabel()} · 資料來源：Finnhub（即時成交）`
-      : state.fhKey ? `美股${usSessionLabel()} · 資料來源：Finnhub（每 30 秒更新）`
-      : `美股${usSessionLabel()} · 資料來源：Twelve Data（約每 5 分鐘更新；設定 Finnhub 金鑰可即時）`) : '資料來源：Binance（即時）';
+      : hasUS() ? `美股${usSessionLabel()} · 資料來源：Finnhub（約每 15 秒更新）`
+      : `美股${usSessionLabel()} · 美股資料服務目前無法使用`) : '資料來源：Binance（即時）';
 }
 
 // 頁面往下捲、看不到圖表上方的價格時，在最上方固定顯示目前商品與價格
@@ -1311,7 +1318,7 @@ async function loadBench() {
   bench.loading = true;
   const start = P().created || Date.now(), n = Math.min(1000, Math.ceil((Date.now() - start) / DAY) + 3);
   try { bench.data.BTC = (await binanceKlines('BTC', '1d', n)).map(k => [k.t, k.o, k.c]); delete bench.err.BTC; } catch (e) { bench.err.BTC = e.message; }
-  if (state.tdKey) {
+  if (hasUS()) {
     try { bench.data.SPY = (await tdSeries('SPY', '1day', Math.max(n, 30), 60 * 60_000)).map(r => [r[0], r[1], r[4]]); delete bench.err.SPY; } catch (e) { bench.err.SPY = e.message; }
   }
   bench.t = Date.now(); bench.loading = false; hv.key = null;
@@ -1339,6 +1346,10 @@ function benchValue(name, day) {
   return px == null ? null : P().initial * px / base;
 }
 function renderPerf() {
+  try { renderPerfInner(); }
+  catch (e) { console.error(e); $('#perf-stats').innerHTML = `<p class="note err">績效分析計算失敗：${esc(e.message)}（請截圖給網站管理員）</p>`; }
+}
+function renderPerfInner() {
   const S = perfStats(), f = rate();
   const card = (label, val, cls = '', sub = '') => `<div class="stat"><span>${label}</span><b class="${cls}">${val}</b>${sub ? `<small class="muted">${sub}</small>` : ''}</div>`;
   const pctv = v => (v == null ? '—' : pct(v * 100));
@@ -1361,11 +1372,11 @@ function renderPerf() {
   const rows = [['你的帳戶', S.total, 'mine']];
   const btc = benchReturn('BTC'), spy = benchReturn('SPY');
   rows.push(['比特幣 BTC', btc, 'btc']);
-  rows.push(['S&P 500（SPY）', state.tdKey ? spy : null, 'spy']);
+  rows.push(['S&P 500（SPY）', spy, 'spy']);
   const maxAbs = Math.max(0.01, ...rows.map(r => Math.abs(r[1] ?? 0)));
   $('#perf-bench').innerHTML = rows.map(([name, v, k]) => {
     const w = v == null ? 0 : Math.abs(v) / maxAbs * 50;
-    const why = k === 'spy' && !state.tdKey ? '設定 Twelve Data 金鑰後可比較' : bench.loading && v == null ? '載入中…' : v == null ? (bench.err[k.toUpperCase()] ? '無法取得資料' : '載入中…') : '';
+    const why = k === 'spy' && !hasUS() ? '美股資料服務無法使用' : bench.loading && v == null ? '載入中…' : v == null ? (bench.err[k.toUpperCase()] ? '無法取得資料' : '載入中…') : '';
     return `<div class="bench-row ${k}"><span class="bn">${name}</span>
       <span class="bar"><i class="${v >= 0 ? 'pos' : 'neg'}" style="${v >= 0 ? 'left:50%' : `left:${50 - w}%`};width:${w}%"></i></span>
       <b class="${cl(v)}">${v == null ? `<span class="muted">${why}</span>` : pct(v * 100)}</b>
@@ -1842,24 +1853,6 @@ $('#rate-info').addEventListener('click', () => {
   if (state.manualRate) state.twd = n;
   loadRate(); rerenderAll();
 });
-/* ---------- 美股金鑰設定 ---------- */
-function openKeys(reason) {
-  $('#keys-reason').textContent = reason || ''; $('#keys-reason').hidden = !reason;
-  $('#key-fh').value = state.fhKey; $('#key-td').value = state.tdKey;
-  $('#keys-modal').hidden = false;
-}
-$('#keys-form').addEventListener('submit', e => {
-  e.preventDefault();
-  state.fhKey = $('#key-fh').value.trim(); store.set('fhKey', state.fhKey);
-  state.tdKey = $('#key-td').value.trim(); store.set('tdKey', state.tdKey);
-  $('#keys-modal').hidden = true;
-  fhStatus(); connectFH();
-  tickers24h(state.watch.filter(isStock)).then(() => rerenderAll(), e2 => alert(e2.message));
-  refreshAllSignals(); if (isStock(state.selected)) loadDetail();
-});
-$('#keys-close').addEventListener('click', () => ($('#keys-modal').hidden = true));
-$('#keys-modal').addEventListener('click', e => { if (e.target.id === 'keys-modal') e.target.hidden = true; });
-$('#key-btn').addEventListener('click', () => openKeys());
 $('#cur-toggle').addEventListener('click', e => {
   const b = e.target.closest('button[data-cur]'); if (!b) return;
   state.cur = b.dataset.cur; store.set('cur', state.cur); applyCurrency();
@@ -1975,7 +1968,17 @@ $('#alert-table').addEventListener('click', e => {
 });
 
 /* ================= 啟動 ================= */
+// 自動更新：GitHub Pages 會讓瀏覽器暫存網頁約 10 分鐘，發現有新版時自動重新載入一次
+async function checkVersion() {
+  try {
+    const j = await (await fetch(`version.json?t=${Date.now()}`, { cache: 'no-store' })).json();
+    if (j.v && j.v !== APP_VERSION && sessionStorage.getItem('reloadedFor') !== j.v) {
+      sessionStorage.setItem('reloadedFor', j.v); location.reload();
+    }
+  } catch { /* 離線或本機測試時略過 */ }
+}
 (async function init() {
+  checkVersion(); setInterval(checkVersion, 10 * 60_000);
   // 持倉中的幣種也一併放進自選清單
   ensurePaper();
   for (const s of [...paperSyms(), ...state.alerts.map(a => a.sym)]) if (!state.watch.includes(s)) state.watch.push(s);
@@ -2010,9 +2013,10 @@ $('#alert-table').addEventListener('click', e => {
   };
   setInterval(() => pollSlow(state.watch.filter(isGecko), geckoTickers), 60_000);
   // 美股：有 Finnhub 金鑰時以 WebSocket 即時更新，斷線時每 30 秒補抓；只有 Twelve Data 時開盤中每 5 分鐘更新
-  setInterval(() => { if (state.fhKey && !fhLive()) pollSlow(state.watch.filter(isStock), fhQuotes); }, 30_000);
-  setInterval(() => { if (state.fhKey) { fhStatus(); pollSlow(state.watch.filter(isStock), fhQuotes); } }, 5 * 60_000);
-  setInterval(() => { if (!state.fhKey && usMarketOpen() && state.tdKey) pollSlow(state.watch.filter(isStock), stockTickers); }, 5 * 60_000);
+  // 美股：交易時段（含盤前盤後）約每 15 秒更新，其他時間每 5 分鐘
+  const usActive = () => usMarketOpen() || (state.usStatus && Date.now() - state.usStatus.t < 15 * 60_000 && state.usStatus.isOpen);
+  setInterval(() => { if (hasUS() && usActive()) pollSlow(state.watch.filter(isStock), fhQuotes); }, 15_000);
+  setInterval(() => { if (hasUS()) { fhStatus(); if (!usActive()) pollSlow(state.watch.filter(isStock), fhQuotes); } }, 5 * 60_000);
   setInterval(() => pollSlow(state.watch.filter(isTW), twTickers), 30 * 60_000); // 台股日線收盤後更新
   // 即時串流斷線時改用輪詢，確保通知仍會觸發
   setInterval(async () => {

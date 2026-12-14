@@ -19,17 +19,34 @@ jobs:
         run: echo "::notice::尚未設定 CLOUDFLARE_API_TOKEN，略過部署（設定方式見 LINE_SETUP.md）"
       - uses: actions/checkout@v4
         if: env.HAS_TOKEN == 'true'
+      # 只上傳 GitHub 裡有設定的密碼（美股金鑰沒設定時也能部署）
+      - name: 整理要上傳的密碼
+        id: sec
+        if: env.HAS_TOKEN == 'true'
+        env:
+          LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+        run: |
+          {
+            echo 'list<<EOF'
+            for n in LINE_CHANNEL_SECRET LINE_CHANNEL_ACCESS_TOKEN FIREBASE_SERVICE_ACCOUNT FINNHUB_API_KEY TWELVEDATA_API_KEY; do
+              if [ -n "${!n}" ]; then echo "$n"; else echo "::warning::GitHub Secrets 沒有設定 $n，略過" >&2; fi
+            done
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: 部署到 Cloudflare Workers
         if: env.HAS_TOKEN == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: worker
-          secrets: |
-            LINE_CHANNEL_SECRET
-            LINE_CHANNEL_ACCESS_TOKEN
-            FIREBASE_SERVICE_ACCOUNT
+          secrets: ${{ steps.sec.outputs.list }}
         env:
           LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}

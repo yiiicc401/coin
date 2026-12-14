@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261215c" />
+<link rel="stylesheet" href="style.css?v=20261215d" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -32,7 +32,6 @@
       <button data-cur="TWD">台幣 TWD</button>
     </div>
     <span id="rate-info" class="muted" title="點一下可手動設定匯率"></span>
-    <button id="key-btn" title="設定美股資料的 API 金鑰（Finnhub / Twelve Data）">美股金鑰</button>
     <div id="conn" class="conn off">● 連線中…</div>
   </div>
 </header>
@@ -274,26 +273,6 @@
   </div>
 </div>
 
-<div id="keys-modal" class="modal" hidden>
-  <div class="modal-box" role="dialog" aria-labelledby="keys-title">
-    <button id="keys-close" class="x modal-x" aria-label="關閉">✕</button>
-    <h2 id="keys-title">美股資料金鑰</h2>
-    <p id="keys-reason" class="note warn" hidden></p>
-    <form id="keys-form" class="stack">
-      <label>Finnhub 金鑰（即時報價，建議）
-        <input id="key-fh" autocomplete="off" spellcheck="false" placeholder="貼上 Finnhub API Key" />
-      </label>
-      <p class="note">到 <a href="https://finnhub.io/register" target="_blank" rel="noopener">finnhub.io</a> 免費註冊 → Dashboard 複製 API Key。提供美股即時成交價。</p>
-      <label>Twelve Data 金鑰（K 線圖與分析）
-        <input id="key-td" autocomplete="off" spellcheck="false" placeholder="貼上 Twelve Data API Key" />
-      </label>
-      <p class="note">到 <a href="https://twelvedata.com/register" target="_blank" rel="noopener">twelvedata.com</a> 免費註冊 → API Keys 複製。美股的 K 線圖、建議與預測需要它。</p>
-      <button type="submit" class="primary">儲存</button>
-      <p class="note">金鑰只存在你的瀏覽器；登入後會同步到你自己的帳號。</p>
-    </form>
-  </div>
-</div>
-
 <div id="paper-modal" class="modal" hidden>
   <div class="modal-box" role="dialog" aria-labelledby="paper-title">
     <button id="paper-close" class="x modal-x" aria-label="關閉">✕</button>
@@ -316,9 +295,9 @@
 </div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261215c"></script>
-<script src="line-config.js?v=20261215c"></script>
-<script src="app.js?v=20261215c"></script>
-<script type="module" src="auth.js?v=20261215c"></script>
+<script src="firebase-config.js?v=20261215d"></script>
+<script src="line-config.js?v=20261215d"></script>
+<script src="app.js?v=20261215d"></script>
+<script type="module" src="auth.js?v=20261215d"></script>
 </body>
 </html>
