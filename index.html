@@ -8,9 +8,20 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261215a" />
+<link rel="stylesheet" href="style.css?v=20261215b" />
 </head>
 <body>
+<div id="sticky-bar" aria-hidden="true">
+  <button id="sb-top" type="button" class="sb-sym" title="回到圖表"><b id="sb-sym">—</b><span id="sb-name" class="muted"></span></button>
+  <span id="sb-price">—</span>
+  <span id="sb-pair" class="muted"></span>
+  <span id="sb-change"></span>
+  <span class="sb-act">
+    <button id="sb-buy" type="button" class="mini buy">買進</button>
+    <button id="sb-sell" type="button" class="mini sell">賣出</button>
+    <button id="sb-chart" type="button" class="mini" title="回到圖表">↑ 圖表</button>
+  </span>
+</div>
 <header>
   <h1>加密貨幣 · 美股 · 台股 模擬交易</h1>
   <div class="head-right">
@@ -290,9 +301,9 @@
 </div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261215a"></script>
-<script src="line-config.js?v=20261215a"></script>
-<script src="app.js?v=20261215a"></script>
-<script type="module" src="auth.js?v=20261215a"></script>
+<script src="firebase-config.js?v=20261215b"></script>
+<script src="line-config.js?v=20261215b"></script>
+<script src="app.js?v=20261215b"></script>
+<script type="module" src="auth.js?v=20261215b"></script>
 </body>
 </html>
