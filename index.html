@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261215d" />
+<link rel="stylesheet" href="style.css?v=20261215e" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -26,6 +26,7 @@
   <h1>加密貨幣 · 美股 · 台股 模擬交易</h1>
   <div class="head-right">
     <span id="sync-status" class="sync off"></span>
+    <button id="learn-btn" type="button" title="新手導覽與指標教室">📘 教學</button>
     <button id="auth-btn">登入 / 註冊</button>
     <div class="tf" id="cur-toggle">
       <button data-cur="USDT">USDT</button>
@@ -85,11 +86,12 @@
       <div id="chart-msg" hidden></div>
     </div>
     <div class="legend">
+      <span><button type="button" class="info" data-learn="candle" aria-label="說明：K 線">ⓘ</button>K 線 / 成交量<button type="button" class="info" data-learn="volume" aria-label="說明：成交量">ⓘ</button></span>
       <span><i style="background:#f0b90b"></i>MA20</span>
-      <span><i style="background:#4aa3ff"></i>MA50</span>
+      <span><i style="background:#4aa3ff"></i>MA50<button type="button" class="info" data-learn="ma" aria-label="說明：均線">ⓘ</button></span>
       <span><i style="background:#c4a8ff"></i>預測中位數</span>
       <span><i class="dash" style="border-color:rgba(170,135,255,.8)"></i>68% 區間</span>
-      <span><i class="dot" style="border-color:rgba(160,120,255,.6)"></i>95% 區間</span>
+      <span><i class="dot" style="border-color:rgba(160,120,255,.6)"></i>95% 區間<button type="button" class="info" data-learn="band" aria-label="說明：機率區間">ⓘ</button></span>
       <span class="hint">滾輪 / 雙指縮放，拖曳查看過去資料</span>
     </div>
 
@@ -138,8 +140,10 @@
         <button type="button" data-pct="75">75%</button><button type="button" data-pct="100">全部</button>
       </div>
       <button id="ord-submit" type="submit" class="primary">買進</button>
+      <span class="ord-help"><button type="button" class="info" data-learn="ordtype" aria-label="說明：委託類型">ⓘ 委託</button><button type="button" class="info" data-learn="lev" aria-label="說明：槓桿">ⓘ 槓桿</button><button type="button" class="info" data-learn="size" aria-label="說明：部位大小">ⓘ 部位</button></span>
     </form>
     <p id="ord-est" class="note"></p>
+    <div id="ord-risk" hidden></div>
     <p id="ord-msg" class="note"></p>
 
     <div id="paper-tabs" class="tabs">
@@ -158,7 +162,7 @@
       <div id="mpos-box" class="tbl" hidden>
         <h3 class="sub">合約 / 信用交易</h3>
         <table id="mpos-table">
-          <thead><tr><th>商品</th><th>方向</th><th>數量</th><th>開倉價</th><th>現價</th><th>強平價</th><th>保證金</th><th>未實現損益 (ROE)</th><th></th></tr></thead>
+          <thead><tr><th>商品</th><th>方向</th><th>數量</th><th>開倉價</th><th>現價</th><th>強平價 <button type="button" class="info" data-learn="liq" aria-label="說明：強平價">ⓘ</button></th><th>保證金 <button type="button" class="info" data-learn="margin" aria-label="說明：保證金">ⓘ</button></th><th>未實現損益 (ROE) <button type="button" class="info" data-learn="roe" aria-label="說明：ROE">ⓘ</button></th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -294,10 +298,26 @@
   </div>
 </div>
 
+<div id="learn-modal" class="modal" hidden>
+  <div class="modal-box learn-box" role="dialog" aria-labelledby="learn-title">
+    <button id="learn-close" class="x modal-x" aria-label="關閉">✕</button>
+    <h2 id="learn-title">📘 指標教室</h2>
+    <p class="note" style="margin-top:0">先看懂指標在說什麼，再用模擬帳戶練習。目標不是每次都猜對，而是<b>看錯時賠得少、看對時抱得住</b>。</p>
+    <div class="learn-actions">
+      <button id="tour-start" type="button" class="primary">▶ 重看新手導覽</button>
+    </div>
+    <nav id="learn-toc" class="learn-toc"></nav>
+    <div id="learn-body"></div>
+  </div>
+</div>
+<div id="learn-pop" role="dialog" hidden></div>
+<div id="tour" hidden><div id="tour-hole"></div><div id="tour-card" role="dialog" aria-live="polite"></div></div>
+
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261215d"></script>
-<script src="line-config.js?v=20261215d"></script>
-<script src="app.js?v=20261215d"></script>
-<script type="module" src="auth.js?v=20261215d"></script>
+<script src="firebase-config.js?v=20261215e"></script>
+<script src="line-config.js?v=20261215e"></script>
+<script src="app.js?v=20261215e"></script>
+<script src="learn.js?v=20261215e"></script>
+<script type="module" src="auth.js?v=20261215e"></script>
 </body>
 </html>

@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261215d'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261215e'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -546,7 +546,7 @@ function analyze(candles, { fast, slow, horizon }) {
     else if (cls === 'sell') action = '長期趨勢轉弱，建議暫停加碼、檢視持倉比重；若要布局請拉長分批時間。';
     else action = '長期處於盤整，可維持原本定期定額計畫，不宜重壓。';
   }
-  return { score: s, verdict, cls, reasons, action, rsi: r, atr: a };
+  return { score: s, verdict, cls, reasons, action, rsi: r, atr: a, price, mf, ms, fast, slow, h1, h0, mid, up, lo, slope };
 }
 
 /* ================= 格式化 ================= */
@@ -846,13 +846,16 @@ function renderStickyBar(p) {
   $('#sb-sell').addEventListener('click', () => state.selected && quickOrder(state.selected, 'sell'));
 })();
 
+// ⓘ 指標說明按鈕（內容在 learn.js）
+const ib = (k, label = '') => `<button type="button" class="info" data-learn="${k}" aria-label="說明：${label || k}">ⓘ</button>`;
+const reasonKey = r => (/RSI/.test(r) ? 'rsi' : /MACD/.test(r) ? 'macd' : /布林/.test(r) ? 'boll' : /迴歸/.test(r) ? 'slope' : /MA\d/.test(r) ? 'ma' : '');
 function adviceCard(title, a) {
   const pos = ((a.score + 1) / 2) * 100;
-  return `<h3>${title}</h3>
+  return `<h3>${title} ${ib('score', '綜合分數')}</h3>
     <div class="verdict ${a.cls === 'buy' ? 'up' : a.cls === 'sell' ? 'down' : 'muted'}">${a.verdict}</div>
     <div class="meter"><b style="left:${pos}%"></b></div>
-    <p style="margin:0 0 8px">${a.action}</p>
-    <ul>${a.reasons.map(r => `<li>${r}</li>`).join('')}</ul>`;
+    <p style="margin:0 0 8px">${a.action}${/ATR/.test(a.action) ? ' ' + ib('atr', 'ATR') : ''}</p>
+    <ul>${a.reasons.map(r => `<li>${r}${reasonKey(r) ? ' ' + ib(reasonKey(r)) : ''}</li>`).join('')}</ul>`;
 }
 
 function renderAnalysis() {
@@ -868,6 +871,8 @@ function renderAnalysis() {
   if (wr) wr.innerHTML = badge(long);
 
   const hm = model(state.hourly), dm = model(state.daily);
+  state.ind = { sym, short, long, dm };
+  if (typeof onIndicators === 'function') onIndicators();
   // 股票一天只交易幾小時、週末休市，所以用「交易日」計算
   const rows = isEquity(sym) ? [
     ['1 個交易日後', project(dm, 1)],
@@ -880,9 +885,9 @@ function renderAnalysis() {
     ['30 天後', project(dm, 30)],
     ['90 天後', project(dm, 90)],
   ];
-  $('#forecast-card').innerHTML = `<h3>未來價格統計預測</h3>
+  $('#forecast-card').innerHTML = `<h3>未來價格統計預測 ${ib('forecast', '預測')}</h3>
     <div class="tbl"><table class="fc-table">
-      <thead><tr><th>時間</th><th>預估中位數</th><th>68% 機率區間</th><th>95% 機率區間</th><th>上漲機率</th></tr></thead>
+      <thead><tr><th>時間</th><th>預估中位數</th><th>68% 機率區間 ${ib('band', '機率區間')}</th><th>95% 機率區間</th><th>上漲機率</th></tr></thead>
       <tbody>${rows.map(([n, f]) => `<tr><td>${n}</td>
         <td class="${cl(f.mid - f.p)}">${fmt(f.mid)} <span class="muted">(${pct((f.mid / f.p - 1) * 100)})</span></td>
         <td>${fmt(f.lo1)} ～ ${fmt(f.hi1)}</td>
@@ -1207,6 +1212,7 @@ const tradeKind = t => (t.mode !== 'margin' ? sideText(t.side)
   : t.act === 'liq' ? `💥 強平${dirText(t.dir)}單 ${t.lev}x` : `${t.act === 'open' ? '開' : '平'}${dirText(t.dir)} <span class="lev">${t.lev}x</span>`);
 function renderHoldings() { // 名稱沿用舊版，實際畫的是模擬交易帳戶
   ensurePaper();
+  if (typeof renderRisk === 'function') renderRisk();
   const p = P(), T = paperTotals(), f = rate(), ms = Object.entries(p.margin || {});
   $('#pa-equity').textContent = money(T.equity, f);
   $('#pa-cash').textContent = money(p.cash, f);
@@ -1351,7 +1357,8 @@ function renderPerf() {
 }
 function renderPerfInner() {
   const S = perfStats(), f = rate();
-  const card = (label, val, cls = '', sub = '') => `<div class="stat"><span>${label}</span><b class="${cls}">${val}</b>${sub ? `<small class="muted">${sub}</small>` : ''}</div>`;
+  const PK = { 最大回撤: 'mdd', 夏普值: 'sharpe', 年化波動: 'vol', 勝率: 'winrate', 獲利因子: 'pf', '平均獲利 / 虧損': 'rr', 持倉比例: 'size' };
+  const card = (label, val, cls = '', sub = '') => `<div class="stat"><span>${label}${PK[label] ? ' ' + ib(PK[label], label) : ''}</span><b class="${cls}">${val}</b>${sub ? `<small class="muted">${sub}</small>` : ''}</div>`;
   const pctv = v => (v == null ? '—' : pct(v * 100));
   const few = '資料不足（需 7 天以上）';
   $('#perf-stats').innerHTML = [
@@ -1432,7 +1439,8 @@ function syncOrdType() {
   $('#ord-price').placeholder = type === 'limit' ? '限價' : '觸發價';
   updateEstimate();
 }
-function updateEstimate() {
+function updateEstimate() { estimate(); if (typeof renderRisk === 'function') renderRisk(); }
+function estimate() {
   const el = $('#ord-est'), sym = ordSym(), qty = parseFloat($('#ord-qty').value);
   if (ordMode === 'margin') { syncLev(); $('#ord-submit').textContent = marginLabel(ordSide, sym); }
   if (!sym) { el.textContent = ordMode === 'margin' ? '合約模式：選方向與槓桿後下單。加密貨幣最高 100 倍、美股最高 2 倍；價格碰到強平價會強制平倉' : '輸入代號，或在圖表上方按「模擬買進 / 模擬賣出」'; return; }

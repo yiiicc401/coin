@@ -273,3 +273,51 @@ td.liq-near { font-weight: 600; }
   .bench-row { grid-template-columns: 96px 1fr 72px; }
   .bench-row .ex { grid-column: 2 / -1; margin-top: -4px; }
 }
+
+/* ================= 教學 ================= */
+#learn-btn { white-space: nowrap; }
+button.info { background: none; border: 0; padding: 0 3px; margin: 0; color: #4aa3ff; font-size: 13px; line-height: 1; cursor: pointer; vertical-align: baseline; min-height: 0; }
+button.info:hover { color: #8cc4ff; background: none; }
+.legend button.info { font-size: 12px; }
+.ord-help { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ord-help button.info { font-size: 12px; white-space: nowrap; }
+button.link { background: none; border: 0; padding: 0; color: #4aa3ff; cursor: pointer; font-size: 12px; }
+#learn-pop { position: absolute; z-index: 55; width: min(380px, calc(100vw - 16px)); max-height: min(70vh, 520px); overflow-y: auto; background: var(--panel); border: 1px solid #3a4452; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.5); font-size: 13px; line-height: 1.65; }
+#learn-pop[hidden] { display: none; }
+#learn-pop.sheet { position: fixed; left: 0 !important; right: 0; bottom: 0; top: auto !important; width: 100%; max-height: 70vh; border-radius: 14px 14px 0 0; }
+.lp-head { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.lp-body { padding: 4px 12px 12px; }
+.lp-body p, .lc-body p { margin: 8px 0; color: #c9d1d9; }
+.lp-body p > b:first-child, .lc-body p > b:first-child { display: block; color: var(--text); font-size: 12px; margin-bottom: 1px; }
+.lp-live { margin: 8px 0; padding: 8px 10px; background: rgba(74,163,255,.1); border-left: 3px solid #4aa3ff; border-radius: 4px; }
+.lp-trap { background: rgba(246,70,93,.08); border-left: 3px solid var(--down); padding: 6px 10px; border-radius: 4px; }
+.lp-practice { background: rgba(46,189,133,.08); border-left: 3px solid var(--up); padding: 6px 10px; border-radius: 4px; }
+.lp-list { margin: 8px 0; padding-left: 20px; color: #c9d1d9; }
+.lp-list li { margin: 4px 0; }
+.learn-box { max-width: 720px; }
+.learn-actions { margin: 10px 0; }
+.learn-toc { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; gap: 6px; margin-bottom: 8px; position: sticky; top: -20px; background: var(--panel); padding: 6px 0; z-index: 1; }
+.learn-toc button { font-size: 12px; padding: 4px 8px; white-space: nowrap; flex: none; }
+.lc-cat { margin: 16px 0 6px; font-size: 14px; color: var(--warn); }
+details.lc { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; background: var(--bg); }
+details.lc summary { cursor: pointer; padding: 9px 12px; font-weight: 600; }
+details.lc[open] summary { border-bottom: 1px solid var(--line); }
+.lc-body { padding: 2px 12px 8px; font-size: 13px; line-height: 1.65; }
+#ord-risk { margin-top: 8px; display: grid; gap: 6px; font-size: 12px; line-height: 1.6; }
+#ord-risk[hidden] { display: none; }
+.risk-head { color: var(--muted); font-weight: 600; }
+.risk { padding: 6px 10px; border-radius: 6px; border-left: 3px solid var(--line); background: var(--bg); color: #c9d1d9; }
+.risk.danger { border-color: var(--down); background: rgba(246,70,93,.1); }
+.risk.warn { border-color: var(--warn); background: rgba(240,185,11,.08); }
+.risk.ok { border-color: var(--up); }
+.risk.tip { border-color: #4aa3ff; }
+.risk button.mini { margin-left: 4px; margin-top: 2px; }
+#tour { position: fixed; inset: 0; z-index: 60; }
+#tour[hidden] { display: none; }
+#tour-hole { position: fixed; border: 2px solid var(--warn); border-radius: 8px; box-shadow: 0 0 0 9999px rgba(0,0,0,.66); pointer-events: none; transition: all .25s ease; }
+#tour-card { position: fixed; width: min(360px, calc(100vw - 16px)); background: var(--panel); border: 1px solid #3a4452; border-radius: 12px; padding: 14px 16px; box-shadow: 0 12px 32px rgba(0,0,0,.6); font-size: 13px; line-height: 1.65; }
+#tour-card h3 { margin: 2px 0 6px; font-size: 15px; }
+#tour-card p { margin: 0 0 12px; color: #c9d1d9; }
+.tc-step { color: var(--muted); font-size: 11px; }
+.tc-btns { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tc-btns span { display: flex; gap: 6px; }
