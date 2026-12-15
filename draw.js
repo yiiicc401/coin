@@ -220,7 +220,7 @@ function setTool(t) {
   bar.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   cvs.classList.toggle('active', t !== 'cursor');
   lockChart(t !== 'cursor');
-  $('#draw-hint').textContent = HINT[t] ? HINT[t] + '，Esc 取消' : '';
+  $('#draw-hint').textContent = HINT[t] ? HINT[t] + (matchMedia('(pointer: coarse)').matches ? '' : '，Esc 取消') : '';
   if (t !== 'cursor') select(null);
   ver++;
 }
