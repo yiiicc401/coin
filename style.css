@@ -334,3 +334,81 @@ details.lc[open] summary { border-bottom: 1px solid var(--line); }
 #draw-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 #draw-layer.active { pointer-events: auto; cursor: crosshair; touch-action: none; }
 @media (max-width: 700px) { .draw-bar { flex-wrap: wrap; overflow: visible; white-space: normal; } #draw-hint { flex-basis: 100%; margin: 2px 0 0; } }
+
+/* ================= 版面密度 ================= */
+/* 電腦：寬螢幕置中、自選清單不再拉長成大片空白、間距收緊 */
+main { max-width: 1680px; margin: 0 auto; grid-template-columns: 360px 1fr; gap: 12px; padding: 12px 16px; }
+header { padding: 10px 16px; }
+.disclaimer { max-width: 1648px; margin: 10px auto 0; padding: 7px 12px; font-size: 12.5px; line-height: 1.45; }
+@media (min-width: 901px) { .disclaimer { margin: 10px 16px 0; } }
+@media (min-width: 1712px) { .disclaimer { margin: 10px auto 0; } }
+.panel { padding: 12px; }
+.panel-head { margin-bottom: 8px; }
+#watch-panel { align-self: start; position: sticky; top: 60px; max-height: calc(100vh - 72px); overflow-y: auto; }
+#add-input { width: 160px; }
+.price-line { margin-bottom: 6px; }
+.legend { margin: 4px 0 8px; }
+.advice-grid { gap: 10px; margin-bottom: 10px; }
+.card { padding: 10px 12px; }
+.verdict { font-size: 19px; }
+.meter { margin: 6px 0 8px; }
+.card ul { line-height: 1.55; }
+.fc-table td, .fc-table th { padding-top: 6px; padding-bottom: 6px; }
+th, td { padding: 6px; }
+.acct { margin-bottom: 10px; }
+.tabs { margin: 10px 0 4px; }
+.tabs button { padding: 7px 12px; }
+h3.sub { margin: 12px 0 6px; }
+#history-chart { height: 200px; }
+footer { padding: 8px 16px 20px; }
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; padding: 10px 12px; gap: 10px; }
+  #watch-panel { position: static; max-height: none; overflow: visible; }
+  header { padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); gap: 8px; }
+  .disclaimer { margin: 8px 12px 0; }
+}
+/* 手機：降低每個區塊的高度，讓一個畫面看得到更多內容 */
+@media (max-width: 600px) {
+  header { gap: 6px; }
+  .head-right { gap: 6px; }
+  .head-right button { padding: 5px 9px; }
+  #rate-info { order: 0; width: auto; }
+  .disclaimer { padding: 6px 9px; font-size: 11.5px; }
+  main { padding: 8px 6px; gap: 8px; }
+  .panel { padding: 9px; }
+  .panel-head { gap: 6px; margin-bottom: 6px; }
+  th, td { padding: 6px 4px; }
+  #tf button { padding: 5px 4px; }
+  .price-line .quick { margin-top: 4px; }
+  .price-line .quick button { padding: 6px; }
+  .draw-bar { gap: 3px; }
+  .draw-bar button { padding: 3px 6px; }
+  .legend { gap: 10px; }
+  .card { padding: 9px 10px; }
+  .card ul { line-height: 1.5; }
+  .verdict { font-size: 17px; }
+  .advice-grid { gap: 8px; margin-bottom: 8px; }
+  .acct { grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .stat { padding: 6px 8px; }
+  .stat > span { font-size: 11px; }
+  .stat b { font-size: 14px; }
+  .stat.big b { font-size: 18px; }
+  .stat.big { grid-column: 1 / -1; }
+  #order-form { padding: 8px; gap: 6px; }
+  .seg button { padding: 7px; }
+  #ord-submit { padding: 9px; }
+  .tabs button { padding: 7px 9px; }
+  #history-chart { height: 180px; }
+  .note { margin-top: 6px; }
+  #line-box { padding: 8px 10px; margin-bottom: 8px; }
+}
+#tf button { line-height: 1.2; }
+@media (max-width: 600px) {
+  #tf button { height: 32px; padding: 0 4px; }
+  .draw-bar { gap: 2px; }
+  .draw-bar button { padding: 3px 5px; }
+  .draw-bar button.info { padding: 0 2px; }
+}
+@media (max-width: 600px) { .acct .stat b { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; } }
+/* 手機：提示列固定保留一行高度，選工具時圖表不會被往下推 */
+@media (max-width: 700px) { #draw-hint { min-height: 16px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
