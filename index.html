@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261215f" />
+<link rel="stylesheet" href="style.css?v=20261215g" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -80,8 +80,21 @@
         <button id="detail-sell" type="button" class="mini sell">模擬賣出</button>
       </span>
     </div>
+    <div id="draw-bar" class="draw-bar">
+      <button type="button" data-tool="cursor" class="on" title="游標：點一下線條可以拖曳、刪除">↖</button>
+      <button type="button" data-tool="trend" title="趨勢線：點兩個點">╱ 趨勢線</button>
+      <button type="button" data-tool="hline" title="水平線：點一下">― 水平線</button>
+      <button type="button" data-tool="rect" title="區間：點兩個對角">▭ 區間</button>
+      <button type="button" data-tool="fib" title="斐波那契回撤：從起點點到終點">Fib 回撤</button>
+      <button type="button" id="draw-magnet" title="磁吸：自動貼齊 K 棒的開高低收">🧲</button>
+      <span id="draw-sel" hidden><button type="button" id="draw-alert" title="在這條水平線的價格設定通知">🔔 設通知</button><button type="button" id="draw-del">🗑 刪除</button></span>
+      <button type="button" id="draw-clear" title="清除這個商品的所有畫線">清除</button>
+      <button type="button" class="info" data-learn="draw" aria-label="說明：畫線">ⓘ</button>
+      <span id="draw-hint" class="muted"></span>
+    </div>
     <div class="chart-wrap">
       <div id="chart"></div>
+      <canvas id="draw-layer"></canvas>
       <div id="chart-legend"></div>
       <div id="chart-msg" hidden></div>
     </div>
@@ -314,10 +327,11 @@
 <div id="tour" hidden><div id="tour-hole"></div><div id="tour-card" role="dialog" aria-live="polite"></div></div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261215f"></script>
-<script src="line-config.js?v=20261215f"></script>
-<script src="app.js?v=20261215f"></script>
-<script src="learn.js?v=20261215f"></script>
-<script type="module" src="auth.js?v=20261215f"></script>
+<script src="firebase-config.js?v=20261215g"></script>
+<script src="line-config.js?v=20261215g"></script>
+<script src="app.js?v=20261215g"></script>
+<script src="draw.js?v=20261215g"></script>
+<script src="learn.js?v=20261215g"></script>
+<script type="module" src="auth.js?v=20261215g"></script>
 </body>
 </html>
