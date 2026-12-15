@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261215f'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261215g'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -38,7 +38,7 @@ const VISIBLE_BARS = 120;
 const FORECAST_BARS = 30;
 
 // 登入後會同步到雲端的資料
-const SYNC_KEYS = ['watch', 'paper', 'alerts', 'src', 'cur', 'tdKey', 'fhKey', 'manualRate'];
+const SYNC_KEYS = ['watch', 'paper', 'alerts', 'src', 'cur', 'tdKey', 'fhKey', 'manualRate', 'drawings'];
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { localStorage.setItem(k, JSON.stringify(v)); if (SYNC_KEYS.includes(k)) cloudDirty(); },
@@ -56,6 +56,7 @@ const state = {
   twd: store.get('twdRate', 32),          // 1 USD 兌台幣
   rateTime: store.get('twdRateTime', 0),
   manualRate: store.get('manualRate', null),
+  drawings: store.get('drawings', {}),   // sym -> [{ id, type: trend|hline|rect|fib, p: [{ t, price }] }]（畫線，價格用原始幣別）
   alerts: store.get('alerts', []),        // { id, sym, dir: above|below|change, val, active, firedAt, firedPrice }
   src: store.get('src', {}),              // sym -> { type: 'gecko', id } 或 { type: 'stock' }（沒有就是 Binance）
   tdKey: store.get('tdKey', ''),          // Twelve Data API 金鑰（美股 K 線）
@@ -1598,7 +1599,7 @@ function renderHistory() {
 const cloud = { user: null, applying: false, timer: null };
 function cloudPayload() {
   return { watch: state.watch, paper: state.paper, alerts: state.alerts, src: state.src, cur: state.cur,
-    tdKey: state.tdKey, fhKey: state.fhKey, manualRate: state.manualRate };
+    tdKey: state.tdKey, fhKey: state.fhKey, manualRate: state.manualRate, drawings: state.drawings };
 }
 function cloudDirty() {
   if (!cloud.user || cloud.applying) return;
@@ -1622,6 +1623,7 @@ async function applyCloud(d, merge) {
     paper: d.paper || L.paper, // 模擬帳戶無法合併，以帳號裡的為準（帳號裡還沒有時用這台裝置的）
     alerts: [...(d.alerts || []), ...L.alerts.filter(a => !(d.alerts || []).some(x => x.id === a.id))],
     src: { ...L.src, ...(d.src || {}) },
+    drawings: { ...(L.drawings || {}), ...(d.drawings || {}) },
     cur: d.cur || L.cur, tdKey: d.tdKey || L.tdKey, fhKey: d.fhKey || L.fhKey, manualRate: d.manualRate ?? L.manualRate,
   } : { ...L, ...d };
   cloud.applying = true;

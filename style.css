@@ -321,3 +321,16 @@ details.lc[open] summary { border-bottom: 1px solid var(--line); }
 .tc-step { color: var(--muted); font-size: 11px; }
 .tc-btns { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .tc-btns span { display: flex; gap: 6px; }
+
+/* ================= 畫線 ================= */
+.draw-bar { display: flex; align-items: center; gap: 4px; margin: 0 0 6px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.draw-bar::-webkit-scrollbar { display: none; }
+.draw-bar button { padding: 3px 8px; font-size: 12px; flex: none; }
+.draw-bar button.on { border-color: var(--warn); color: var(--warn); background: rgba(240,185,11,.1); }
+.draw-bar button.info { padding: 0 4px; }
+#draw-sel { display: inline-flex; gap: 4px; }
+#draw-sel[hidden], #draw-alert[hidden] { display: none; }
+#draw-hint { font-size: 12px; margin-left: 4px; }
+#draw-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+#draw-layer.active { pointer-events: auto; cursor: crosshair; touch-action: none; }
+@media (max-width: 700px) { .draw-bar { flex-wrap: wrap; overflow: visible; white-space: normal; } #draw-hint { flex-basis: 100%; margin: 2px 0 0; } }
