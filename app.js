@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261217a'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261217b'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -53,6 +53,7 @@ const state = {
   longSignal: {},   // sym -> analysis result
   candles: [],      // 目前圖表的 K 線
   cur: store.get('cur', 'TWD'),          // 顯示幣別：USDT 或 TWD
+  conv: store.get('conv', { sym: '$USD', rev: false }), // 換算台幣小工具
   twd: store.get('twdRate', 32),          // 1 USD 兌台幣
   rateTime: store.get('twdRateTime', 0),
   manualRate: store.get('manualRate', null),
@@ -177,7 +178,7 @@ function setTicker(sym, price, change) {
   onPrice(sym);
 }
 // 價格變動時：檢查價格通知與模擬交易的掛單
-function onPrice(sym) { checkAlerts(sym); checkOrders(sym); checkLiq(sym); }
+function onPrice(sym) { checkAlerts(sym); checkOrders(sym); checkLiq(sym); if (sym === state.conv.sym) queueConv(); }
 async function binanceTickers(syms) {
   if (!syms.length) return;
   const q = list => `/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(list.map(s => s + QUOTE)))}`;
@@ -583,6 +584,7 @@ function renderWatch() {
       <td>${badge(state.longSignal[sym])}</td>
       <td><button class="x" data-del="${sym}" title="移除">✕</button></td></tr>`;
   }).join('');
+  renderConvOpts();
 }
 function updateWatchRow(sym, prev) {
   const tr = document.querySelector(`#watch-table tr[data-sym="${sym}"]`);
@@ -1854,6 +1856,7 @@ async function loadRate() {
   renderRateInfo();
 }
 function renderRateInfo() {
+  queueConv();
   const t = state.rateTime ? new Date(state.rateTime) : null;
   $('#rate-info').textContent = `1 USD ≈ ${state.twd.toFixed(2)} TWD` +
     (state.manualRate ? '（手動）' : t ? `（${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}）` : '（預設值）');
@@ -1883,6 +1886,52 @@ function rerenderAll() {
   if (state.candles.length) { renderDetailPrice(); drawChart(); }
   if (state.hourly && state.daily) renderAnalysis();
 }
+
+/* ================= 換算台幣 ================= */
+// 把任一自選商品（或美元）換算成台幣，也可以反過來算台幣能換多少
+var CONV_USD = '$USD'; // var：renderWatch 可能在這段執行前就被呼叫
+function renderConvOpts() {
+  const sel = $('#conv-sym'); if (!sel || !CONV_USD) return; // 這段程式還沒執行到時先跳過
+  const syms = state.watch.filter(s => !isTW(s)); // 台股本來就是台幣計價
+  if (state.conv.sym !== CONV_USD && !syms.includes(state.conv.sym)) state.conv.sym = CONV_USD;
+  const html = `<option value="${CONV_USD}">美元 USD / USDT</option>` + syms.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+  if (sel.dataset.h !== html) { sel.innerHTML = html; sel.dataset.h = html; }
+  sel.value = state.conv.sym;
+  queueConv();
+}
+var convQueued = false;
+function queueConv() { if (convQueued) return; convQueued = true; requestAnimationFrame(() => { convQueued = false; renderConv(); }); }
+const twdFmt = v => (v == null || !isFinite(v) ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 }));
+const unitFmt = v => (v == null || !isFinite(v) ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 2 : v >= 1 ? 4 : 8 }));
+function renderConv() {
+  const out = $('#conv-out'); if (!out) return;
+  const { sym, rev } = state.conv, usd = sym === CONV_USD;
+  const px = usd ? 1 : state.tickers[sym]?.price;           // 1 單位 = 多少美元
+  const amt = parseFloat($('#conv-amt').value), twd = state.twd;
+  $('#conv-from-tw').hidden = !rev; $('#conv-to-tw').hidden = rev;
+  $('#conv-rate').textContent = `1 USD ≈ ${twd.toFixed(2)} TWD`;
+  const name = usd ? 'USD' : sym;
+  if (!(amt >= 0)) { out.innerHTML = '<span class="muted">請輸入數量</span>'; return; }
+  if (!(px > 0)) { out.innerHTML = '<span class="muted">等待價格…</span>'; return; }
+  const unitTwd = px * twd;
+  if (!rev) {
+    out.innerHTML = `<b>NT$ ${twdFmt(amt * unitTwd)}</b>` +
+      `<small class="muted">${usd ? '' : `≈ US$ ${fmtNum(amt * px)}，`}1 ${esc(name)} ≈ NT$ ${twdFmt(unitTwd)}</small>`;
+  } else {
+    out.innerHTML = `<b>${unitFmt(amt / unitTwd)} ${esc(name)}</b>` +
+      `<small class="muted">NT$ ${twdFmt(amt)}${usd ? '' : ` ≈ US$ ${fmtNum(amt / twd)}`}，1 ${esc(name)} ≈ NT$ ${twdFmt(unitTwd)}</small>`;
+  }
+}
+const saveConv = () => store.set('conv', state.conv);
+$('#conv-sym').addEventListener('change', e => { state.conv.sym = e.target.value; saveConv(); renderConv(); });
+if (state.conv.amt != null) $('#conv-amt').value = state.conv.amt;
+$('#conv-amt').addEventListener('input', () => { state.conv.amt = $('#conv-amt').value; saveConv(); renderConv(); });
+$('#conv-swap').addEventListener('click', () => {
+  // 反轉方向時把目前結果帶進輸入框，方便來回對照
+  const { sym } = state.conv, px = sym === CONV_USD ? 1 : state.tickers[sym]?.price, amt = parseFloat($('#conv-amt').value);
+  if (px > 0 && amt >= 0) { const v = state.conv.rev ? amt / (px * state.twd) : amt * px * state.twd; $('#conv-amt').value = state.conv.amt = +v.toPrecision(8); }
+  state.conv.rev = !state.conv.rev; saveConv(); renderConv();
+});
 
 /* ================= 價格通知 ================= */
 function updateAlertPlaceholder() {

@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261217a" />
+<link rel="stylesheet" href="style.css?v=20261217b" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -57,6 +57,17 @@
       <thead><tr><th>商品</th><th>價格 (<span class="cur">USDT</span>)</th><th>漲跌</th><th class="col-sig">長期訊號</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
+    </div>
+    <div id="conv" class="conv">
+      <div class="conv-head"><h3>💱 換算台幣</h3><span id="conv-rate" class="muted"></span></div>
+      <div class="conv-row">
+        <input id="conv-amt" type="number" inputmode="decimal" min="0" step="any" value="1" aria-label="數量" />
+        <span id="conv-from-tw" class="conv-unit" hidden>TWD</span>
+        <select id="conv-sym" aria-label="幣別或商品"></select>
+        <button type="button" id="conv-swap" title="反過來換算">⇄</button>
+        <span id="conv-to-tw" class="conv-unit">→ TWD</span>
+      </div>
+      <div id="conv-out" class="conv-out"></div>
     </div>
   </section>
 
@@ -328,11 +339,11 @@
 <div id="tour" hidden><div id="tour-hole"></div><div id="tour-card" role="dialog" aria-live="polite"></div></div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261217a"></script>
-<script src="line-config.js?v=20261217a"></script>
-<script src="app.js?v=20261217a"></script>
-<script src="draw.js?v=20261217a"></script>
-<script src="learn.js?v=20261217a"></script>
-<script type="module" src="auth.js?v=20261217a"></script>
+<script src="firebase-config.js?v=20261217b"></script>
+<script src="line-config.js?v=20261217b"></script>
+<script src="app.js?v=20261217b"></script>
+<script src="draw.js?v=20261217b"></script>
+<script src="learn.js?v=20261217b"></script>
+<script type="module" src="auth.js?v=20261217b"></script>
 </body>
 </html>

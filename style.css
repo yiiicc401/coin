@@ -412,3 +412,19 @@ footer { padding: 8px 16px 20px; }
 @media (max-width: 600px) { .acct .stat b { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; } }
 /* 手機：提示列固定保留一行高度，選工具時圖表不會被往下推 */
 @media (max-width: 700px) { #draw-hint { min-height: 16px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+
+/* ================= 換算台幣 ================= */
+.conv { margin-top: 12px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.conv-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.conv-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.conv-head span { font-size: 11px; }
+.conv-row { display: flex; align-items: center; gap: 6px; }
+.conv-row input { flex: 1 1 80px; min-width: 0; width: auto; }
+.conv-row select { flex: 0 1 auto; max-width: 150px; }
+.conv-row button { padding: 5px 9px; }
+.conv-unit { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.conv-unit[hidden] { display: none; }
+.conv-out { margin-top: 8px; font-variant-numeric: tabular-nums; }
+.conv-out b { display: block; font-size: 20px; font-weight: 700; color: var(--warn); overflow-wrap: anywhere; }
+.conv-out small { display: block; font-size: 12px; margin-top: 2px; }
+@media (max-width: 600px) { .conv-row input, .conv-row select { font-size: 16px; } .conv { margin-top: 8px; padding: 9px; } }
