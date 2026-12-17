@@ -33,7 +33,7 @@ const API_ROUTES = {
   // 路徑: [上游, 允許的參數, 暫存秒數(依參數決定)]
   '/api/fh/quote': ['fh', '/quote', ['symbol'], () => 10],
   '/api/fh/stock/market-status': ['fh', '/stock/market-status', ['exchange'], () => 60],
-  '/api/td/time_series': ['td', '/time_series', ['symbol', 'interval', 'outputsize', 'timezone', 'order'], q => (q.get('interval') === '1day' ? 1800 : 300)],
+  '/api/td/time_series': ['td', '/time_series', ['symbol', 'interval', 'outputsize', 'timezone', 'order'], q => ({ '1day': 1800, '15min': 120 }[q.get('interval')] || 300)],
   '/api/td/quote': ['td', '/quote', ['symbol'], () => 60],
   '/api/td/symbol_search': ['td', '/symbol_search', ['symbol', 'outputsize'], () => 6 * 3600],
 };
@@ -64,7 +64,7 @@ export async function handleApi(req, env, url) {
   if (!key) return apiJson({ error: `美股資料服務尚未設定 ${up === 'fh' ? 'FINNHUB_API_KEY' : 'TWELVEDATA_API_KEY'}` }, 503, origin);
   const q = new URLSearchParams();
   for (const k of params) { const v = url.searchParams.get(k); if (v != null && v.length <= 200) q.set(k, v); }
-  if (up === 'td' && path === '/time_series' && !/^(1day|1h)$/.test(q.get('interval') || '')) return apiJson({ error: 'bad interval' }, 400, origin);
+  if (up === 'td' && path === '/time_series' && !/^(1day|1h|15min)$/.test(q.get('interval') || '')) return apiJson({ error: 'bad interval' }, 400, origin);
   const ttl = ttlOf(q), ck = `${up}${path}?${q}`;
   const hit = apiCache.get(ck);
   if (hit && Date.now() - hit.t < ttl * 1000) return apiJson(hit.body, hit.status, origin, ttl);
