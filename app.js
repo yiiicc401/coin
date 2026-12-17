@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261215h'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261217a'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -92,7 +92,7 @@ const isTW = sym => srcType(sym) === 'tw';
 const isEquity = sym => isStock(sym) || isTW(sym); // 依交易日計算的股票
 const twName = sym => state.src[sym]?.name || '';
 const geckoId = sym => state.src[sym]?.id;
-const TF_MS = { '1h': 3600e3, '4h': 14400e3, '1d': 86400e3, '1w': 7 * 86400e3 };
+const TF_MS = { '15m': 900e3, '1h': 3600e3, '4h': 14400e3, '1d': 86400e3, '1w': 7 * 86400e3 };
 // 把較短週期的 K 線合併成較長週期（週線以週一為起點）
 function bucketOf(t, tf) {
   if (tf === '1w') { const mon = 4 * 86400e3; return Math.floor((t - mon) / TF_MS['1w']) * TF_MS['1w'] + mon; }
@@ -151,8 +151,8 @@ async function klines(sym, interval, limit = 300) {
   }
   if (isStock(sym)) return stockCandles(sym, interval, limit);
   if (isGecko(sym)) {
-    // CoinGecko：90 天內為每小時資料；days=max 為全部歷史的每日資料
-    const days = interval === '1h' || interval === '4h' ? 90 : 'max';
+    // CoinGecko：1 天內為每 5 分鐘資料、90 天內為每小時資料；days=max 為全部歷史的每日資料
+    const days = interval === '15m' ? 1 : interval === '1h' || interval === '4h' ? 90 : 'max';
     const j = await gecko(`/coins/${encodeURIComponent(geckoId(sym))}/market_chart?vs_currency=usd&days=${days}`, 5 * 60_000);
     const vol = new Map((j.total_volumes || []).map(([t, v]) => [bucketOf(t, interval === '1w' ? '1d' : interval), v]));
     const c = toCandles(j.prices || [], TF_MS[interval === '1w' ? '1d' : interval], Infinity);
@@ -309,7 +309,9 @@ async function tdSeries(sym, interval, size, ttl) {
 async function stockCandles(sym, interval, limit) {
   const daily = interval === '1d' || interval === '1w';
   // 一次請求只算 1 點額度，所以直接抓長一點的歷史：日線約 10 年、小時線約 1 年
-  const raw = daily ? await tdSeries(sym, '1day', 2500, 60 * 60_000) : await tdSeries(sym, '1h', 2000, 15 * 60_000);
+  const raw = daily ? await tdSeries(sym, '1day', 2500, 60 * 60_000)
+    : interval === '15m' ? await tdSeries(sym, '15min', 1000, 5 * 60_000)
+    : await tdSeries(sym, '1h', 2000, 15 * 60_000);
   let out = raw.map(fromRow);
   if (interval === '4h' || interval === '1w') out = aggregate(out, interval);
   // 把最新報價併入最後一根 K 線
@@ -749,13 +751,14 @@ $('#tf').addEventListener('click', e => {
   loadDetail(); connectWS();
 });
 
-// 台股只有日線，選 1 小時 / 4 小時時改顯示日線
-const effTf = () => (isTW(state.selected) && (state.tf === '1h' || state.tf === '4h') ? '1d' : state.tf);
+// 台股只有日線，選 15 分 / 1 小時 / 4 小時時改顯示日線
+const INTRADAY = ['15m', '1h', '4h'];
+const effTf = () => (isTW(state.selected) && INTRADAY.includes(state.tf) ? '1d' : state.tf);
 function syncTfButtons() {
   const tw = isTW(state.selected);
   document.querySelectorAll('#tf button[data-tf]').forEach(x => {
     x.classList.toggle('on', x.dataset.tf === effTf());
-    x.disabled = tw && (x.dataset.tf === '1h' || x.dataset.tf === '4h');
+    x.disabled = tw && INTRADAY.includes(x.dataset.tf);
     x.title = x.disabled ? '台股免費資料只有日線' : '';
   });
 }
