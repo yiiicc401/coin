@@ -73,7 +73,12 @@ export async function handleApi(req, env, url) {
     p = (async () => {
       const base = up === 'fh' ? FH : 'https://api.twelvedata.com';
       const auth = up === 'fh' ? `token=${encodeURIComponent(key)}` : `apikey=${encodeURIComponent(key)}`;
-      const r = await fetch(`${base}${path}?${q}${q.toString() ? '&' : ''}${auth}`);
+      const u = `${base}${path}?${q}${q.toString() ? '&' : ''}${auth}`;
+      // 上游偶爾連線中斷：等一下再試一次
+      let r;
+      try { r = await fetch(u); }
+      catch { await new Promise(res => setTimeout(res, 800)); r = await fetch(u); }
+      if (r.status >= 500) { await new Promise(res => setTimeout(res, 800)); r = await fetch(u); }
       const body = await r.text();
       // Twelve Data 額度用完時 HTTP 也是 200，內容是 {status:'error'}：不暫存
       const ok = r.ok && !/"status"\s*:\s*"error"/.test(body.slice(0, 200));

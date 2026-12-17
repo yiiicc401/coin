@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261217c'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261218a'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -297,12 +297,24 @@ async function td(path) {
   }
   return j;
 }
+// 上游偶爾暫時失敗（upstream error / 網路中斷）時自動再試一次；額度用完、金鑰錯誤則不重試
+async function tdRetry(path) {
+  try { return await td(path); }
+  catch (e) {
+    if (/額度|金鑰|尚未設定/.test(e.message)) throw e;
+    await new Promise(r => setTimeout(r, 1500));
+    return td(path);
+  }
+}
 const tdTime = dt => Date.parse(dt.length <= 10 ? dt + 'T00:00:00Z' : dt.replace(' ', 'T') + 'Z');
 // K 線快取在瀏覽器裡，避免重新整理就耗掉額度
 async function tdSeries(sym, interval, size, ttl) {
   const key = `td:${sym}:${interval}`, hit = store.get(key, null);
   if (hit && Date.now() - hit.t < ttl) return hit.c;
-  const j = await td(`/time_series?symbol=${encodeURIComponent(sym)}&interval=${interval}&outputsize=${size}&timezone=UTC&order=ASC`);
+  const path = `/time_series?symbol=${encodeURIComponent(sym)}&interval=${interval}&outputsize=${size}&timezone=UTC&order=ASC`;
+  let j;
+  try { j = await tdRetry(path); }
+  catch (e) { if (hit) return hit.c; throw e; } // 暫時連不上時先用上次的資料
   const c = (j.values || []).map(v => [tdTime(v.datetime), +v.open, +v.high, +v.low, +v.close, +v.volume || 0]).sort((a, b) => a[0] - b[0]);
   cacheSet(key, { t: Date.now(), c });
   return c;
@@ -819,6 +831,11 @@ async function loadDetail() {
   $('#detail-title').textContent = sym ? `${sym} / ${pairLabel(sym)}` : '—';
   if (!sym) return;
   setChartMsg('載入中…');
+  // 換商品時先清掉上一檔的建議與預測，避免把別檔的數字當成這檔的
+  if (state.ind?.sym !== sym) {
+    state.ind = null; clearTimeout(analysisRetry);
+    for (const id of ['#short-card', '#long-card', '#forecast-card']) $(id).innerHTML = '<p class="muted">載入中…</p>';
+  }
   try {
     const tf = effTf();
     const chartC = await klines(sym, tf, 1000);
@@ -831,14 +848,40 @@ async function loadDetail() {
   } catch (e) {
     if (token !== detailToken) return;
     setChartMsg('');
-    $('#short-card').innerHTML = `<p class="down">讀取資料失敗：${esc(e.message)}。請稍後再試。</p>`;
+    showAnalysisError(e, sym);
   }
 }
+// 建議 / 預測讀取失敗：清掉舊內容、顯示原因，20 秒後自動重試（也可以手動按）
+var analysisRetry = null;
+function showAnalysisError(e, sym) {
+  if (state.ind?.sym === sym) return; // 已經有這檔的建議，就保留舊的，下次每分鐘更新再試
+  state.ind = null;
+  const quota = /額度/.test(e.message);
+  $('#short-card').innerHTML = `<p class="down">建議讀取失敗：${esc(e.message)}。</p>
+    <p class="muted">${quota ? '免費額度用完時要等一分鐘以上；' : '通常是資料來源暫時忙線；'}會自動重試，也可以 <button type="button" class="mini" id="analysis-retry">立即重試</button></p>`;
+  $('#long-card').innerHTML = '<p class="muted">等資料載入後顯示。</p>';
+  $('#forecast-card').innerHTML = '<p class="muted">等資料載入後顯示。</p>';
+  clearTimeout(analysisRetry);
+  analysisRetry = setTimeout(() => sym === state.selected && retryAnalysis(), quota ? 65_000 : 20_000);
+}
+async function retryAnalysis() {
+  const sym = state.selected; if (!sym) return;
+  clearTimeout(analysisRetry);
+  $('#short-card').innerHTML = '<p class="muted">重新讀取中…</p>';
+  try {
+    if (!state.candles.length) return loadDetail();
+    await analysisData(sym);
+    if (sym !== state.selected) return;
+    renderAnalysis(); drawForecast();
+  } catch (e) { if (sym === state.selected) showAnalysisError(e, sym); }
+}
+document.addEventListener('click', e => { if (e.target.id === 'analysis-retry') retryAnalysis(); });
 // 每分鐘重算建議與預測（不重畫整張圖，保留使用者目前看的範圍）
 async function refreshAnalysis() {
   const sym = state.selected; if (!sym || !state.candles.length) return;
   try { await analysisData(sym); } catch { return; }
   if (sym !== state.selected) return;
+  clearTimeout(analysisRetry);
   renderAnalysis(); drawForecast();
 }
 
