@@ -437,3 +437,30 @@ footer { padding: 8px 16px 20px; }
 .conf-warn { margin: 0 0 8px; font-size: 12px; color: #e8d9a8; background: rgba(240,185,11,.08); border-left: 3px solid var(--warn); padding: 5px 9px; border-radius: 4px; line-height: 1.5; }
 /* 自選清單不再固定在畫面上（加上換算台幣後會蓋到下方內容） */
 #watch-panel { position: static; max-height: none; overflow: visible; }
+
+/* ================= 倉位計算器 ================= */
+.calc-box { max-width: 520px; }
+.calc-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; align-items: end; }
+.calc-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.calc-form input, .calc-form select { width: 100%; }
+.calc-form .calc-dir { grid-column: 1 / -1; }
+.calc-form label i { font-style: normal; }
+.calc-form #calc-dir button { flex: 1; padding: 6px; }
+.calc-form #calc-dir button.on.buy { background: rgba(46,189,133,.2); border-color: var(--up); color: var(--up); font-weight: 600; }
+.calc-form #calc-dir button.on.sell { background: rgba(246,70,93,.2); border-color: var(--down); color: var(--down); font-weight: 600; }
+.calc-form #calc-dir button[hidden] { display: none; }
+#calc-lev-row[hidden] { display: none; }
+.calc-risk { grid-column: 1 / -1; }
+.calc-risk b { color: var(--text); font-size: 14px; }
+.calc-risk input { padding: 0; accent-color: var(--warn); }
+.calc-range { display: flex; justify-content: space-between; }
+.calc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.calc-stat { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.calc-stat span { display: block; font-size: 12px; color: var(--muted); }
+.calc-stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.calc-stat small { display: block; font-size: 11px; }
+#calc-out .risk { margin-bottom: 6px; font-size: 12px; line-height: 1.55; }
+.calc-act { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; }
+.calc-act button { padding: 8px 16px; }
+#calc-open { margin-left: 4px; }
+@media (max-width: 600px) { .calc-form input, .calc-form select { font-size: 16px; } .calc-stat b { font-size: 16px; } }
