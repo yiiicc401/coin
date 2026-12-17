@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261217b'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261217c'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -490,12 +490,17 @@ function model(candles, lookback = 90) {
   const c = candles.map(k => k.c);
   const logs = c.slice(-lookback).map(Math.log);
   const rets = []; for (let i = 1; i < logs.length; i++) rets.push(logs[i] - logs[i - 1]);
-  const mu = linreg(logs) * 0.5;
-  const sigma = stdev(rets.slice(-60));
-  return { p: c.at(-1), mu, sigma };
+  const n = rets.length;
+  // 波動：近期與較長期取大者（避免剛好遇到平靜期就低估）；資料越少越放大，反映不確定性
+  let sigma = Math.max(stdev(rets.slice(-60)), n > 60 ? stdev(rets) : 0);
+  sigma *= 1 + 15 / Math.max(n, 5);
+  // 漂移：打五折，且每根 K 棒最多 0.1σ，避免把暴漲 / 暴跌直接外推成「會一直漲 / 跌」
+  const cap = sigma * 0.1, mu = Math.max(-cap, Math.min(cap, linreg(logs) * 0.5));
+  return { p: c.at(-1), mu, sigma, n };
 }
 function project({ p, mu, sigma }, h) {
-  const m = mu * h, s = sigma * Math.sqrt(h);
+  // 累積漂移不超過 0.5 個標準差：趨勢只「稍微」影響中位數，不會把短期暴漲暴跌外推成長期結論
+  const s = sigma * Math.sqrt(h), m = Math.max(-0.5 * s, Math.min(0.5 * s, mu * h));
   return {
     p, mid: p * Math.exp(m),
     lo1: p * Math.exp(m - s), hi1: p * Math.exp(m + s),
@@ -505,8 +510,20 @@ function project({ p, mu, sigma }, h) {
 }
 
 /* ================= 訊號分析 ================= */
-function analyze(candles, { fast, slow, horizon }) {
-  const c = candles.map(k => k.c), price = c.at(-1);
+// 每天的波動率（對數報酬標準差 × √每天根數）
+function dailyVol(candles, perDay) {
+  const c = candles.slice(-61).map(k => Math.log(k.c)), r = [];
+  for (let i = 1; i < c.length; i++) r.push(c[i] - c[i - 1]);
+  if (r.length < 10) return null;
+  if (!perDay) { const d = candles.slice(-31).map((k, i, a) => (i ? k.t - a[i - 1].t : 0)).slice(1).sort((x, y) => x - y); perDay = 86400e3 / (d[d.length >> 1] || 86400e3); }
+  return stdev(r) * Math.sqrt(Math.max(1, perDay));
+}
+const VOL_HIGH = 0.05, VOL_EXTREME = 0.08; // 日波動 5% 以上算高波動、8% 以上算極高（BTC 通常 2～4%）
+function analyze(candles, { fast, slow, horizon, dvol, perDay }) {
+  const c = candles.map(k => k.c), price = c.at(-1), n = c.length;
+  const vol = dvol ?? dailyVol(candles, perDay);
+  const volLv = vol == null ? 0 : vol >= VOL_EXTREME ? 2 : vol >= VOL_HIGH ? 1 : 0;
+  const thin = n < slow;                       // 資料不夠算慢速均線（多半是新幣）
   const mf = sma(c, fast).at(-1), ms = sma(c, slow).at(-1);
   const r = rsi(c).at(-1);
   const m = macd(c), h1 = m.hist.at(-1), h0 = m.hist.at(-2);
@@ -522,16 +539,31 @@ function analyze(candles, { fast, slow, horizon }) {
     const cross = h0 != null && Math.sign(h0) !== Math.sign(h1);
     add(1, h1 > 0, `MACD 柱狀體為正${cross ? '，剛出現黃金交叉' : ''}，動能向上`, `MACD 柱狀體為負${cross ? '，剛出現死亡交叉' : ''}，動能向下`);
   }
+  // 超買 / 超賣屬於「逆勢」訊號：在高波動幣的單邊行情裡常常失靈（超賣之後還能更超賣），所以順著趨勢打折
+  const trendDown = ms != null ? price < ms : slope < 0, trendUp = ms != null ? price > ms : slope > 0;
   max += 1.5;
-  if (r < 30) { score += 1.5; reasons.push(`RSI ${r.toFixed(0)}：超賣區，可能出現反彈`); }
-  else if (r > 70) { score -= 1.5; reasons.push(`RSI ${r.toFixed(0)}：超買區，留意回檔風險`); }
-  else reasons.push(`RSI ${r.toFixed(0)}：中性區間`);
+  if (r == null) reasons.push('RSI：資料不足');
+  else if (r < 30) {
+    if (volLv && trendDown) reasons.push(`RSI ${r.toFixed(0)}：超賣，但仍在下跌趨勢、波動又大，不當作買點（超賣還可能更超賣）`);
+    else { score += 1.5; reasons.push(`RSI ${r.toFixed(0)}：超賣區，可能出現反彈`); }
+  } else if (r > 70) {
+    if (volLv && trendUp) { score -= 0.5; reasons.push(`RSI ${r.toFixed(0)}：超買，但強勢幣可能長時間維持超買，只小幅扣分`); }
+    else { score -= 1.5; reasons.push(`RSI ${r.toFixed(0)}：超買區，留意回檔風險`); }
+  } else reasons.push(`RSI ${r.toFixed(0)}：中性區間`);
   max += 1;
-  if (price < lo) { score += 1; reasons.push('跌破布林通道下軌，短期偏離過大'); }
-  else if (price > up) { score -= 1; reasons.push('突破布林通道上軌，短期過熱'); }
+  if (price < lo) { if (volLv && trendDown) reasons.push('跌破布林通道下軌，但高波動的下跌趨勢中常沿著下軌繼續跌'); else { score += 1; reasons.push('跌破布林通道下軌，短期偏離過大'); } }
+  else if (price > up) { if (volLv && trendUp) reasons.push('突破布林通道上軌，高波動幣的強勢行情常沿著上軌走'); else { score -= 1; reasons.push('突破布林通道上軌，短期過熱'); } }
   add(0.5, slope > 0, `近 30 根 K 棒迴歸斜率向上`, `近 30 根 K 棒迴歸斜率向下`);
 
-  const s = Math.max(-1, Math.min(1, score / max));
+  // 可信度：資料太少、波動太大時把分數往中間壓，避免給出過度肯定的建議
+  const warn = [];
+  let damp = 1, conf = 3;
+  if (thin) { damp *= 0.5; conf -= 2; warn.push(`資料只有 ${n} 根 K 棒，算不出 MA${slow}`); }
+  else if (n < slow * 1.5) { damp *= 0.8; conf -= 1; warn.push(`資料偏少（${n} 根）`); }
+  if (volLv === 2) { damp *= 0.6; conf -= 2; warn.push(`波動極高（日波動約 ${(vol * 100).toFixed(1)}%）`); }
+  else if (volLv === 1) { damp *= 0.8; conf -= 1; warn.push(`波動偏高（日波動約 ${(vol * 100).toFixed(1)}%）`); }
+  const s = Math.max(-1, Math.min(1, score / max)) * damp;
+  const confLv = conf >= 3 ? 'high' : conf >= 2 ? 'mid' : 'low';
   let verdict, cls;
   if (s > 0.45) [verdict, cls] = ['強烈偏多', 'buy'];
   else if (s > 0.15) [verdict, cls] = ['偏多', 'buy'];
@@ -539,18 +571,24 @@ function analyze(candles, { fast, slow, horizon }) {
   else if (s < -0.15) [verdict, cls] = ['偏空', 'sell'];
   else [verdict, cls] = ['中性觀望', 'hold'];
 
+  if (thin && horizon === 'long') [verdict, cls] = ['資料不足', 'hold'];
+
   let action;
+  const k = volLv ? 3 : 2; // 高波動時停損放寬，避免一下就被洗出場
   if (horizon === 'short') {
-    const stop = price - 2 * a, target = price + 3 * a;
-    if (cls === 'buy') action = `短線可考慮小量分批進場；參考停損 ${fmt(stop)}（約 2×ATR），參考目標 ${fmt(target)}。`;
-    else if (cls === 'sell') action = `短線偏弱，持有者可考慮減碼或把停損上移；不建議追空新手操作。參考壓力 ${fmt(price + 2 * a)}。`;
-    else action = `方向不明，建議等待突破 ${fmt(price + 2 * a)} 或跌破 ${fmt(price - 2 * a)} 再行動。`;
+    const stop = price - k * a, target = price + (k + 1) * a;
+    if (cls === 'buy') action = `短線可考慮小量分批進場；參考停損 ${fmt(stop)}（約 ${k}×ATR），參考目標 ${fmt(target)}。`;
+    else if (cls === 'sell') action = `短線偏弱，持有者可考慮減碼或把停損上移；不建議追空新手操作。參考壓力 ${fmt(price + k * a)}。`;
+    else action = `方向不明，建議等待突破 ${fmt(price + k * a)} 或跌破 ${fmt(price - k * a)} 再行動。`;
+  } else if (thin) {
+    action = `上市時間太短（只有 ${n} 根日 K），長期指標還算不出來。新幣常在上市初期大起大落，建議先觀察，或只用很小的部位。`;
   } else {
     if (cls === 'buy') action = '長期趨勢向上，適合定期定額或拉回分批布局，並控制單一幣種比重。';
     else if (cls === 'sell') action = '長期趨勢轉弱，建議暫停加碼、檢視持倉比重；若要布局請拉長分批時間。';
     else action = '長期處於盤整，可維持原本定期定額計畫，不宜重壓。';
   }
-  return { score: s, verdict, cls, reasons, action, rsi: r, atr: a, price, mf, ms, fast, slow, h1, h0, mid, up, lo, slope };
+  if (volLv) action += ` 波動${volLv === 2 ? '極' : '偏'}高：部位建議${volLv === 2 ? '降到平常的 1/3' : '減半'}，停損已放寬到 ${k}×ATR。`;
+  return { score: s, verdict, cls, reasons, action, rsi: r, atr: a, price, mf, ms, fast, slow, h1, h0, mid, up, lo, slope, vol, volLv, thin, n, conf: confLv, warn };
 }
 
 /* ================= 格式化 ================= */
@@ -857,8 +895,11 @@ const ib = (k, label = '') => `<button type="button" class="info" data-learn="${
 const reasonKey = r => (/RSI/.test(r) ? 'rsi' : /MACD/.test(r) ? 'macd' : /布林/.test(r) ? 'boll' : /迴歸/.test(r) ? 'slope' : /MA\d/.test(r) ? 'ma' : '');
 function adviceCard(title, a) {
   const pos = ((a.score + 1) / 2) * 100;
+  const CONF = { high: '高', mid: '中', low: '低' };
   return `<h3>${title} ${ib('score', '綜合分數')}</h3>
-    <div class="verdict ${a.cls === 'buy' ? 'up' : a.cls === 'sell' ? 'down' : 'muted'}">${a.verdict}</div>
+    <div class="verdict-row"><span class="verdict ${a.cls === 'buy' ? 'up' : a.cls === 'sell' ? 'down' : 'muted'}">${a.verdict}</span>
+      <span class="conf conf-${a.conf}" title="${esc(a.warn.join('；') || '資料足夠、波動正常')}">可信度 ${CONF[a.conf]}</span> ${ib('conf', '可信度')}</div>
+    ${a.warn.length ? `<p class="conf-warn">⚠️ ${a.warn.join('、')}，建議參考價值較低。</p>` : ''}
     <div class="meter"><b style="left:${pos}%"></b></div>
     <p style="margin:0 0 8px">${a.action}${/ATR/.test(a.action) ? ' ' + ib('atr', 'ATR') : ''}</p>
     <ul>${a.reasons.map(r => `<li>${r}${reasonKey(r) ? ' ' + ib(reasonKey(r)) : ''}</li>`).join('')}</ul>`;
@@ -868,8 +909,10 @@ function renderAnalysis() {
   const sym = state.selected;
   const tw = isTW(sym);
   // 台股沒有小時線，短期改用日線的 5 日 / 20 日均線
-  const short = analyze(tw ? state.daily : state.hourly, tw ? { fast: 5, slow: 20, horizon: 'short' } : { fast: 20, slow: 50, horizon: 'short' });
-  const long = analyze(state.daily, { fast: 50, slow: 200, horizon: 'long' });
+  // 波動率用日線算（比較穩）；新幣日線太少時改用小時線推算
+  const dvol = dailyVol(state.daily, 1) ?? (tw ? null : dailyVol(state.hourly, isStock(sym) ? 6.5 : 24));
+  const short = analyze(tw ? state.daily : state.hourly, tw ? { fast: 5, slow: 20, horizon: 'short', dvol } : { fast: 20, slow: 50, horizon: 'short', dvol });
+  const long = analyze(state.daily, { fast: 50, slow: 200, horizon: 'long', dvol });
   state.longSignal[sym] = long;
   $('#short-card').innerHTML = adviceCard(tw ? '短期建議（日線 5/20 日均線，數天～數週）' : '短期建議（1 小時線，數小時～數天）', short);
   $('#long-card').innerHTML = adviceCard('長期建議（日線，數週～數月）', long);
@@ -900,7 +943,8 @@ function renderAnalysis() {
         <td>${fmt(f.lo2)} ～ ${fmt(f.hi2)}</td>
         <td>${(f.pUp * 100).toFixed(0)}%</td></tr>`).join('')}</tbody>
     </table></div>
-    <p class="note">模型：以近 90 根 K 棒的對數價格趨勢（打五折）加上近期波動率推算，日波動率約 ${(dm.sigma * 100).toFixed(2)}%。
+    ${long.volLv || dm.n < 60 ? `<p class="conf-warn">⚠️ ${dm.n < 60 ? `日線資料只有 ${dm.n + 1} 根，` : ''}${long.volLv ? `這檔波動${long.volLv === 2 ? '極' : '偏'}高，` : ''}區間已經放寬，實際走勢仍可能超出 95% 區間。</p>` : ''}
+    <p class="note">模型：以近 90 根 K 棒的對數價格趨勢（打五折，累積幅度不超過半個標準差）加上波動率推算，日波動率約 ${(dm.sigma * 100).toFixed(2)}%；資料越少區間越寬。
     區間越寬代表不確定性越高；突發新聞、監管、資金流動都無法被模型預見，請把它當作「風險範圍」而不是目標價。</p>`;
 }
 
