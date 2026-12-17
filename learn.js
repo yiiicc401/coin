@@ -79,8 +79,8 @@ const L = {
     practice: '找一次 RSI 跌破 30 的時候，看看接下來 10 根 K 棒是反彈還是續跌，並注意當時均線是不是空頭排列。',
     live: () => {
       const d = I(); if (!d) return '';
-      const s = d.short.rsi, l = d.long.rsi;
-      return `${state.selected} ${shortTf()} RSI <b>${s.toFixed(0)}</b>（${zone(s)}），日線 RSI <b>${l.toFixed(0)}</b>（${zone(l)}）。${s > 70 ? '短線偏熱，追價前先想好停損。' : s < 30 && d.short.ms != null && d.short.price < d.short.ms ? '雖然超賣，但價格在均線之下，小心「接刀」。' : ''}`;
+      const s = d.short.rsi, l = d.long.rsi; if (s == null) return '';
+      return `${state.selected} ${shortTf()} RSI <b>${s.toFixed(0)}</b>（${zone(s)}）${l == null ? '，日線資料還不夠算 RSI' : `，日線 RSI <b>${l.toFixed(0)}</b>（${zone(l)}）`}。${s > 70 ? '短線偏熱，追價前先想好停損。' : s < 30 && d.short.ms != null && d.short.price < d.short.ms ? '雖然超賣，但價格在均線之下，小心「接刀」。' : ''}`;
     },
   },
   boll: {
@@ -131,9 +131,21 @@ const L = {
       return `${state.selected}：短期 ${f(d.short)}，長期 ${f(d.long)}。${Math.sign(d.short.score) !== Math.sign(d.long.score) && Math.abs(d.short.score) > 0.15 && Math.abs(d.long.score) > 0.15 ? '<br>短期與長期方向相反，訊號較不可靠。' : ''}`;
     },
   },
+  conf: {
+    cat: 'site', t: '建議的可信度',
+    what: '同樣的指標，用在資料充足、波動正常的商品上比較有參考價值；用在剛上市的新幣、或一天動輒漲跌 10% 的幣上就容易失準。所以每個建議旁邊會標「可信度 高 / 中 / 低」。',
+    how: '資料太少（算不出慢速均線）或日波動超過 5% 時會降低可信度，分數也會往中間壓。另外在高波動的單邊行情裡，「超賣就反彈、超買就回檔」這類逆勢訊號很常失靈，所以會改成不計分或少扣分。停損也會放寬到 3×ATR，並建議把部位縮小。',
+    trap: '看到「強烈偏多」就忽略旁邊的「可信度 低」。可信度低的時候，最重要的是把部位縮小、停損設好，而不是猜方向。',
+    practice: '把一檔主流幣（例如 BTC）和一檔剛上市的新幣放進自選清單，比較兩者的可信度和日波動，再用風險檢查看看同樣金額下停損會差多少。',
+    live: () => {
+      const d = I(); if (!d) return '';
+      const L = { high: '高', mid: '中', low: '低' }, f = a => `<b>${L[a.conf]}</b>${a.warn.length ? `（${a.warn.join('、')}）` : ''}`;
+      return `${state.selected}：短期可信度 ${f(d.short)}；長期可信度 ${f(d.long)}。${d.long.vol != null ? `日波動約 <b>${(d.long.vol * 100).toFixed(1)}%</b>。` : ''}`;
+    },
+  },
   forecast: {
     cat: 'site', t: '統計預測',
-    what: '用近 90 根 K 棒的趨勢（打五折，避免過度樂觀）和近期波動率，推算未來價格的機率分布：中位數、68% 和 95% 區間、上漲機率。',
+    what: '用近 90 根 K 棒的趨勢（打五折，且累積幅度不超過半個標準差，避免把暴漲暴跌直接外推）和波動率，推算未來價格的機率分布：中位數、68% 和 95% 區間、上漲機率。',
     how: '重點是「區間有多寬」而不是中位數。區間很寬代表接下來可能大漲也可能大跌，部位就要放小。',
     trap: '把中位數當目標價。模型看不到新聞、財報、監管、駭客事件；95% 區間代表大約每 20 次就有 1 次會跑出去。',
     practice: '記下今天「7 天後 68% 區間」，一週後回來看價格有沒有落在裡面。',
