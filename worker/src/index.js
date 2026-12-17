@@ -454,8 +454,16 @@ export function alertHit(a, t) {
   return Math.abs(t.change) >= a.val;
 }
 export const orderHit = (o, px) => (o.type === 'limit' ? (o.side === 'buy' ? px <= o.price : px >= o.price) : (o.side === 'buy' ? px >= o.price : px <= o.price));
-const orderKind = o => (o.type === 'limit' ? '限價' : '停損 / 觸價') + (o.mode === 'margin' ? `${o.side === 'buy' ? '做多' : '做空'}（${o.lev}x）` : sideText(o.side));
-const orderText = (o, ctx) => `${orderKind(o)} ${o.sym} ${o.qty} @ ${fmtP(o.price, o.sym, ctx)}`;
+const orderKind = o => (o.reduceOnly ? `停損${o.mode === 'margin' ? `平${o.side === 'buy' ? '空' : '多'}（${o.lev}x）` : sideText(o.side)}`
+  : (o.type === 'limit' ? '限價' : '停損 / 觸價') + (o.mode === 'margin' ? `${o.side === 'buy' ? '做多' : '做空'}（${o.lev}x）` : sideText(o.side)));
+const orderText = (o, ctx) => `${orderKind(o)} ${o.sym} ${o.qty} @ ${fmtP(o.price, o.sym, ctx)}${o.sl ? `，成交後停損 @ ${fmtP(o.sl, o.sym, ctx)}` : ''}`;
+/* 成交後自動停損（與網頁 app.js 相同）：reduceOnly 停損單只平倉，沒有倉位就取消 */
+function fitReduce(p, o) {
+  if (o.mode === 'margin') { const pos = p.margin?.[o.sym]; if (!pos || pos.dir === (o.side === 'buy' ? 'long' : 'short')) return false; o.qty = Math.min(o.qty, pos.qty); }
+  else { const h = p.positions?.[o.sym]?.qty || 0; if (o.side !== 'sell' || h <= 1e-9) return false; o.qty = Math.min(o.qty, h); }
+  return o.qty > 0;
+}
+const stopAfter = (o, now) => ({ id: now.toString(36) + 's', sym: o.sym, side: o.side === 'buy' ? 'sell' : 'buy', type: 'stop', qty: o.qty, price: o.sl, created: now, reduceOnly: true, ...(o.mode === 'margin' ? { mode: 'margin', lev: o.lev || 1 } : {}) });
 function feeRate(p, ctx, sym, side) {
   const f = p.fees || { crypto: 0.1, us: 0, twBuy: 0.1425, twSell: 0.4425 };
   return (isTWs(ctx, sym) ? (side === 'buy' ? f.twBuy : f.twSell) : isEquity(ctx, sym) ? f.us : f.crypto) / 100;
@@ -564,10 +572,13 @@ export async function checkUser(env, link, book, twd, now) {
       if (!t || !orderHit(o, t.price)) continue;
       if (srcType(ctx.src, o.sym) === 'stock' && !(await book.usOpen(fhKey))) continue;
       p.orders = p.orders.filter(x => x !== o); changed = true;
+      if (o.reduceOnly && !fitReduce(p, o)) continue; // 倉位已經不在了
       try {
         const fillPx = o.type === 'limit' ? (o.side === 'buy' ? Math.min(t.price, o.price) : Math.max(t.price, o.price)) : t.price;
         if (o.mode === 'margin') fillMargin(p, ctx, o.sym, o.side === 'buy' ? 'long' : 'short', o.qty, fillPx, o.type, o.lev || 1, now);
         else fill(p, ctx, o.sym, o.side, o.qty, fillPx, o.type, now);
+        const opened = o.sl && (o.mode === 'margin' ? p.margin[o.sym]?.dir === (o.side === 'buy' ? 'long' : 'short') : o.side === 'buy');
+        if (opened) { p.orders.push(stopAfter(o, now)); extra.push(`🛑 已自動掛停損單\n${o.sym} ${o.qty} @ ${fmtP(o.sl, o.sym, ctx)}`); }
       } catch (e) { extra.push(`⚠️ 掛單已取消\n${orderText(o, ctx)}\n原因：${e.message}`); }
     }
   }
@@ -579,6 +590,8 @@ export async function checkUser(env, link, book, twd, now) {
     delete p.margin[sym]; p.realized = (p.realized || 0) - pos.margin; changed = true;
     p.trades.unshift({ id: tradeId(now), t: now, sym, side: pos.dir === 'long' ? 'sell' : 'buy', qty: pos.qty, price: t.price, fee: 0, realized: -pos.margin, type: 'liq', mode: 'margin', act: 'liq', dir: pos.dir, lev: pos.lev, liq, by: 'line-bot' });
   }
+  // 倉位平掉後，清掉已經沒有倉位可平的自動停損單
+  if (p) { const n = p.orders.length; p.orders = p.orders.filter(o => !o.reduceOnly || fitReduce(p, o)); if (p.orders.length !== n) changed = true; }
   // 寫回 Firestore；網頁剛好同時修改時就放棄這一輪，下一分鐘重試，避免覆蓋使用者的操作
   if (changed) {
     const data = { alerts, device: 'line-bot' }, mask = ['alerts', 'device'];

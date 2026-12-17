@@ -464,3 +464,8 @@ footer { padding: 8px 16px 20px; }
 .calc-act button { padding: 8px 16px; }
 #calc-open { margin-left: 4px; }
 @media (max-width: 600px) { .calc-form input, .calc-form select { font-size: 16px; } .calc-stat b { font-size: 16px; } }
+.sl-wrap { display: inline-flex; align-items: center; border: 1px solid rgba(246,70,93,.45); border-radius: 6px; background: var(--bg); }
+.sl-wrap span { padding: 0 6px 0 8px; font-size: 12px; color: var(--down); white-space: nowrap; }
+.sl-wrap input { border: 0; width: 150px; background: transparent; }
+.sl-wrap[hidden] { display: none; }
+@media (max-width: 600px) { #order-form .sl-wrap { grid-column: 1 / -1; } .sl-wrap input { flex: 1; width: auto; font-size: 16px; } }

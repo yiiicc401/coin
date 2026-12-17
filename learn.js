@@ -484,7 +484,14 @@ window.renderRisk = function renderRisk() {
   const ok = E > 0 && px > 0;
 
   if (opening && ok) {
-    const st = stopFor(sym, dir, px);
+    // 有填「成交後停損價」就用它；沒填就用參考停損，並提供一鍵帶入
+    const mySl = parseFloat($('#ord-sl').value) / fx(sym);
+    const validSl = mySl > 0 && (dir === 'long' ? mySl < px : mySl > px);
+    const ref = stopFor(sym, dir, px);
+    const st = validSl ? { price: mySl, basis: '你設的停損' } : ref;
+    if (mySl > 0 && !validSl) items.push(['danger', `成交後停損價 ${fmt(mySl, sym)} 要${dir === 'long' ? '低' : '高'}於進場價，否則一成交就會被停損。`]);
+    else if (validSl) items.push(['ok', `成交後會自動掛停損單 @ ${fmt(mySl, sym)}（只平倉，倉位平掉會自動取消）。`]);
+    else if (ref) { act.sl = ref.price; items.push(['tip', `成交後自動停損：<button type="button" class="mini" data-risk="sl">🛑 帶入參考停損 ${fmt(ref.price, sym)}（${ref.basis}）</button>`]); }
     if (qty > 0) {
       const n = qty * px * uf;
       if (margin) {
@@ -543,6 +550,7 @@ riskBox?.addEventListener('click', e => {
   const sym = ordSym(), k = b.dataset.risk; if (!sym) return;
   const setPrice = v => { $('#ord-type').value = 'stop'; syncOrdType(); $('#ord-price').value = +(v * fx(sym)).toPrecision(6); };
   if (k === 'size') $('#ord-qty').value = riskAct.size;
+  else if (k === 'sl') $('#ord-sl').value = +(riskAct.sl * fx(sym)).toPrecision(6);
   else if (k === 'spot') {
     const pos = P().positions[sym]; if (!pos) return;
     const pend = P().orders.filter(o => o.sym === sym && o.side === 'sell' && o.mode !== 'margin').reduce((a, o) => a + o.qty, 0);
