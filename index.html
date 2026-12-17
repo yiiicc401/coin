@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261218b" />
+<link rel="stylesheet" href="style.css?v=20261218c" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -160,6 +160,7 @@
       </select>
       <input id="ord-price" type="number" step="any" min="0" placeholder="限價" hidden />
       <input id="ord-qty" type="number" step="any" min="0" placeholder="數量" />
+      <label id="ord-sl-wrap" class="sl-wrap" title="成交後自動掛一張停損單（只平倉）"><span>🛑 停損</span><input id="ord-sl" type="number" step="any" min="0" placeholder="成交後自動掛（選填）" /></label>
       <div id="ord-pct" class="pct">
         <button type="button" data-pct="25">25%</button><button type="button" data-pct="50">50%</button>
         <button type="button" data-pct="75">75%</button><button type="button" data-pct="100">全部</button>
@@ -359,12 +360,12 @@
 <div id="tour" hidden><div id="tour-hole"></div><div id="tour-card" role="dialog" aria-live="polite"></div></div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261218b"></script>
-<script src="line-config.js?v=20261218b"></script>
-<script src="app.js?v=20261218b"></script>
-<script src="draw.js?v=20261218b"></script>
-<script src="learn.js?v=20261218b"></script>
-<script src="calc.js?v=20261218b"></script>
-<script type="module" src="auth.js?v=20261218b"></script>
+<script src="firebase-config.js?v=20261218c"></script>
+<script src="line-config.js?v=20261218c"></script>
+<script src="app.js?v=20261218c"></script>
+<script src="draw.js?v=20261218c"></script>
+<script src="learn.js?v=20261218c"></script>
+<script src="calc.js?v=20261218c"></script>
+<script type="module" src="auth.js?v=20261218c"></script>
 </body>
 </html>

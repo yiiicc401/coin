@@ -97,7 +97,7 @@ function render() {
     </div>
     ${notes.map(([c, t]) => `<div class="risk ${c}">${t}</div>`).join('')}
     <div class="calc-act"><button type="button" class="primary" id="calc-apply">帶入下單</button>
-      <span class="muted">會帶入商品、方向、${margin ? '槓桿、' : ''}數量；成交後可在風險檢查一鍵掛停損單。</span></div>`;
+      <span class="muted">會帶入商品、方向、${margin ? '槓桿、' : ''}數量與停損價；成交後自動掛停損單。</span></div>`;
   out.dataset.qty = qty;
 }
 
@@ -108,10 +108,11 @@ function apply() {
   if (margin) { syncLev(); $('#ord-lev').value = el('#calc-lev').value; }
   $('#ord-type').value = 'market'; syncOrdType();
   $('#ord-qty').value = qty;
+  $('#ord-sl').value = el('#calc-stop').value; // 成交後自動掛停損
   updateEstimate();
   modal.hidden = true;
   const m = $('#ord-msg'); m.className = 'note ok';
-  m.textContent = `已帶入：${sym} ${margin ? (dir === 'long' ? '做多' : '做空') + ' ' + el('#calc-lev').value + 'x' : '買進'} ${qty}。停損價 ${el('#calc-stop').value}，確認後按下單。`;
+  m.textContent = `已帶入：${sym} ${margin ? (dir === 'long' ? '做多' : '做空') + ' ' + el('#calc-lev').value + 'x' : '買進'} ${qty}。成交後會自動掛停損單 @ ${el('#calc-stop').value}，確認後按下單。`;
   $('#order-form').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
