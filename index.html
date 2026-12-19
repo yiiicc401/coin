@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261218c" />
+<link rel="stylesheet" href="style.css?v=20261219a" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -112,8 +112,9 @@
     </div>
     <div class="legend">
       <span><button type="button" class="info" data-learn="candle" aria-label="說明：K 線">ⓘ</button>K 線 / 成交量<button type="button" class="info" data-learn="volume" aria-label="說明：成交量">ⓘ</button></span>
-      <span><i style="background:#f0b90b"></i>MA20</span>
-      <span><i style="background:#4aa3ff"></i>MA50<button type="button" class="info" data-learn="ma" aria-label="說明：均線">ⓘ</button></span>
+      <span><i style="background:#f0b90b"></i><b id="ma-lg0">MA7</b></span>
+      <span><i style="background:#4aa3ff"></i><b id="ma-lg1">MA25</b></span>
+      <span><i style="background:#e377c2"></i><b id="ma-lg2">MA99</b><button type="button" class="info" data-learn="ma" aria-label="說明：均線">ⓘ</button></span>
       <span><i style="background:#c4a8ff"></i>預測中位數</span>
       <span><i class="dash" style="border-color:rgba(170,135,255,.8)"></i>68% 區間</span>
       <span><i class="dot" style="border-color:rgba(160,120,255,.6)"></i>95% 區間<button type="button" class="info" data-learn="band" aria-label="說明：機率區間">ⓘ</button></span>
@@ -324,6 +325,15 @@
   </div>
 </div>
 
+<div id="bt-modal" class="modal" hidden>
+  <div class="modal-box bt-box" role="dialog" aria-labelledby="bt-title">
+    <button class="modal-x x" id="bt-close" type="button" aria-label="關閉">✕</button>
+    <h2 id="bt-title">🧪 短期邏輯回測 <span id="bt-sym" class="muted"></span></h2>
+    <p class="note" style="margin:0 0 10px">用過去幾個月的 1 小時 K 線，比較舊版和新版短期建議「說偏多 / 偏空之後，價格真的那樣走了嗎」。</p>
+    <label class="bt-h">持有時間 <select id="bt-h"><option value="4">4 小時</option><option value="12" selected>12 小時</option><option value="24">24 小時</option></select></label>
+    <div id="bt-out"></div>
+  </div>
+</div>
 <div id="calc-modal" class="modal" hidden>
   <div class="modal-box calc-box">
     <button class="modal-x x" id="calc-close" type="button" aria-label="關閉">✕</button>
@@ -360,12 +370,13 @@
 <div id="tour" hidden><div id="tour-hole"></div><div id="tour-card" role="dialog" aria-live="polite"></div></div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261218c"></script>
-<script src="line-config.js?v=20261218c"></script>
-<script src="app.js?v=20261218c"></script>
-<script src="draw.js?v=20261218c"></script>
-<script src="learn.js?v=20261218c"></script>
-<script src="calc.js?v=20261218c"></script>
-<script type="module" src="auth.js?v=20261218c"></script>
+<script src="firebase-config.js?v=20261219a"></script>
+<script src="line-config.js?v=20261219a"></script>
+<script src="app.js?v=20261219a"></script>
+<script src="draw.js?v=20261219a"></script>
+<script src="learn.js?v=20261219a"></script>
+<script src="calc.js?v=20261219a"></script>
+<script src="backtest.js?v=20261219a"></script>
+<script type="module" src="auth.js?v=20261219a"></script>
 </body>
 </html>
