@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261218c'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261219a'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -566,15 +566,154 @@ function analyze(candles, { fast, slow, horizon, dvol, perDay }) {
   if (price < lo) { if (volLv && trendDown) reasons.push('跌破布林通道下軌，但高波動的下跌趨勢中常沿著下軌繼續跌'); else { score += 1; reasons.push('跌破布林通道下軌，短期偏離過大'); } }
   else if (price > up) { if (volLv && trendUp) reasons.push('突破布林通道上軌，高波動幣的強勢行情常沿著上軌走'); else { score -= 1; reasons.push('突破布林通道上軌，短期過熱'); } }
   add(0.5, slope > 0, `近 30 根 K 棒迴歸斜率向上`, `近 30 根 K 棒迴歸斜率向下`);
+  const out = conclude({ score: max ? score / max : 0, n, need: slow, thin, vol, volLv, horizon, price, atr: a, reasons });
+  return { ...out, rsi: r, mf, ms, fast, slow, h1, h0, mid, up, lo, slope };
+}
 
+/* ===== 短期分析（v2，1 小時線）=====
+   和長期用同一套「均線 + RSI」會有兩個問題：1 小時 MA50 只涵蓋 2 天，看方向太短、抓進場又太慢；
+   短線最重要的成交量和高低點結構也沒算進去。所以短期另外設計：
+   ① 4 小時趨勢當濾網  ② MA7 / 25 / 99  ③ 高低點結構  ④ MACD 動能變化  ⑤ 成交量確認  ⑥ RSI / 布林（權重降低） */
+const SHORT_MA = [7, 25, 99];
+// 把 1 小時 K 棒合成 4 小時（依 UTC 4 小時區間分組）
+function toH4(candles) {
+  const out = [];
+  for (const k of candles) {
+    const t = Math.floor(k.t / 14400e3) * 14400e3, b = out.at(-1);
+    if (b && b.t === t) { b.h = Math.max(b.h, k.h); b.l = Math.min(b.l, k.l); b.c = k.c; b.v += k.v || 0; }
+    else out.push({ t, o: k.o, h: k.h, l: k.l, c: k.c, v: k.v || 0 });
+  }
+  return out;
+}
+// 轉折點：左右各 w 根 K 棒都比它高（低點）或比它低（高點）
+function pivots(c, w = 3) {
+  const lows = [], highs = [];
+  for (let i = w; i < c.length - w; i++) {
+    let lo = true, hi = true;
+    for (let j = i - w; j <= i + w; j++) { if (j === i) continue; if (c[j].l <= c[i].l) lo = false; if (c[j].h >= c[i].h) hi = false; }
+    if (lo) lows.push({ i, p: c[i].l });
+    if (hi) highs.push({ i, p: c[i].h });
+  }
+  return { lows, highs };
+}
+function analyzeShort(candles, { dvol, perDay = 24 } = {}) {
+  const c = candles.map(k => k.c), price = c.at(-1), n = c.length;
+  const vol = dvol ?? dailyVol(candles, perDay);
+  const volLv = vol == null ? 0 : vol >= VOL_EXTREME ? 2 : vol >= VOL_HIGH ? 1 : 0;
+  const [f, m, sl] = SHORT_MA;
+  const maF = sma(c, f), maM = sma(c, m);
+  const m7 = maF.at(-1), m25 = maM.at(-1), m99 = sma(c, sl).at(-1);
+  const thin = n < sl;
+  const a = atr(candles);
+  const reasons = []; let score = 0, max = 0;
+  const add = (w, cond, yes, no) => { max += Math.abs(w); if (cond === null) return; score += cond ? w : -w; reasons.push(cond ? yes : no); };
+
+  // ② 均線：MA7 / MA25 排列（含最近 3 根內的交叉）、價格與 MA25、MA99 的位置
+  if (m7 != null && m25 != null) {
+    const crossAt = [1, 2, 3].find(j => maF.at(-1 - j) != null && maM.at(-1 - j) != null && Math.sign(maF.at(-1 - j) - maM.at(-1 - j)) !== Math.sign(m7 - m25));
+    add(1, m7 > m25, `MA${f} 在 MA${m} 之上（短期多頭排列）${crossAt ? '，剛黃金交叉' : ''}`, `MA${f} 在 MA${m} 之下（短期空頭排列）${crossAt ? '，剛死亡交叉' : ''}`);
+  }
+  if (m25 != null) add(1, price > m25, `價格站在 MA${m} 之上`, `價格跌破 MA${m}`);
+  if (m99 != null) add(0.75, price > m99, `價格在 MA${sl} 之上，1 小時大方向偏多`, `價格在 MA${sl} 之下，1 小時大方向偏空`);
+
+  // ③ 高低點結構：最近兩個轉折低點 / 高點是否墊高
+  const pv = pivots(candles.slice(-80));
+  const [l0, l1] = pv.lows.slice(-2), [h0p, h1p] = pv.highs.slice(-2);
+  let stopL = null, stopS = null;
+  if (l1) stopL = l1.p - a * 0.2;
+  if (h1p) stopS = h1p.p + a * 0.2;
+  max += 1.5;
+  if (l0 && l1 && h0p && h1p) {
+    const hl = l1.p > l0.p, hh = h1p.p > h0p.p;
+    if (hl && hh) { score += 1.5; reasons.push('高點和低點都在墊高（上升結構）'); }
+    else if (!hl && !hh) { score -= 1.5; reasons.push('高點和低點都在降低（下降結構）'); }
+    else if (hl) { score += 0.5; reasons.push('低點墊高但高點沒有突破（收斂，偏多但還沒確認）'); }
+    else { score -= 0.5; reasons.push('高點墊高但低點跌破前低（震盪擴大，方向不明）'); }
+    if (price < l1.p) { score -= 0.75; reasons.push(`跌破前波低點 ${fmt(l1.p)}，結構轉弱`); }
+    else if (price > h1p.p) { score += 0.75; reasons.push(`突破前波高點 ${fmt(h1p.p)}`); }
+  } else reasons.push('高低點結構：轉折點不夠，無法判斷');
+
+  // ④ MACD：方向 + 柱體是否逐漸增強
+  const md = macd(c), h1 = md.hist.at(-1), h0 = md.hist.at(-2), hm = md.hist.at(-3);
+  if (h1 != null && h0 != null) {
+    const cross = Math.sign(h0) !== Math.sign(h1);
+    add(1, h1 > 0, `MACD 柱狀體為正${cross ? '，剛出現黃金交叉' : ''}`, `MACD 柱狀體為負${cross ? '，剛出現死亡交叉' : ''}`);
+    if (hm != null && !cross) {
+      const grow = Math.abs(h1) > Math.abs(h0) && Math.abs(h0) > Math.abs(hm), fade = Math.abs(h1) < Math.abs(h0) && Math.abs(h0) < Math.abs(hm);
+      max += 0.5;
+      if (grow) { score += h1 > 0 ? 0.5 : -0.5; reasons.push(`MACD 柱體連續放大，${h1 > 0 ? '上漲' : '下跌'}動能增強`); }
+      else if (fade) { score += h1 > 0 ? -0.5 : 0.5; reasons.push(`MACD 柱體連續縮小，${h1 > 0 ? '上漲' : '下跌'}動能減弱`); }
+    }
+  }
+
+  // ⑤ 成交量：用已收盤的 K 棒，跟近 20 根平均比
+  const done = candles.slice(0, -1), hasVol = done.slice(-20).some(k => k.v > 0);
+  let volRatio = null;
+  if (hasVol && done.length > 22) {
+    max += 1;
+    const avg = done.slice(-22, -2).reduce((x, k) => x + k.v, 0) / 20;
+    const last3 = done.slice(-3), big = last3.reduce((b, k) => (k.v > b.v ? k : b), last3[0]);
+    volRatio = avg > 0 ? big.v / avg : null;
+    const hi20 = Math.max(...done.slice(-23, -3).map(k => k.h)), lo20 = Math.min(...done.slice(-23, -3).map(k => k.l));
+    const brokeUp = price > hi20, brokeDn = price < lo20;
+    if (volRatio >= 1.5) {
+      const up = big.c >= big.o;
+      score += up ? 1 : -1;
+      reasons.push(`${up ? '放量上漲' : '放量下跌'}（量是均量的 ${volRatio.toFixed(1)} 倍），${up ? '買盤' : '賣壓'}確認`);
+    } else if (brokeUp || brokeDn) {
+      score += brokeUp ? -0.5 : 0.5;
+      reasons.push(`${brokeUp ? '突破近期高點' : '跌破近期低點'}但量能不足（${volRatio?.toFixed(1) ?? '—'} 倍），小心假${brokeUp ? '突破' : '跌破'}`);
+    } else reasons.push(`成交量平淡（約均量的 ${volRatio?.toFixed(1) ?? '—'} 倍）`);
+  } else reasons.push('成交量：沒有量能資料，略過');
+
+  // ⑥ RSI / 布林：短線常超買再超買，權重降低，並順著趨勢打折
+  const r = rsi(c).at(-1);
+  const trendUp = m99 != null ? price > m99 : m25 != null && price > m25, trendDown = m99 != null ? price < m99 : m25 != null && price < m25;
+  max += 0.75;
+  if (r == null) reasons.push('RSI：資料不足');
+  else if (r < 30) { if (trendDown) reasons.push(`RSI ${r.toFixed(0)}：超賣，但還在下跌趨勢中，不當作買點`); else { score += 0.75; reasons.push(`RSI ${r.toFixed(0)}：超賣，可能反彈`); } }
+  else if (r > 70) { if (trendUp) { score -= 0.25; reasons.push(`RSI ${r.toFixed(0)}：超買，但上升趨勢中常維持超買，只小幅扣分`); } else { score -= 0.75; reasons.push(`RSI ${r.toFixed(0)}：超買，留意回檔`); } }
+  else reasons.push(`RSI ${r.toFixed(0)}：中性區間`);
+  const mid = sma(c, 20).at(-1), sd = n >= 20 ? stdev(c.slice(-20)) : null, up = sd == null ? null : mid + 2 * sd, lo = sd == null ? null : mid - 2 * sd;
+  if (up != null) {
+    max += 0.5;
+    if (price < lo && !trendDown) { score += 0.5; reasons.push('跌破布林通道下軌，短期偏離過大'); }
+    else if (price > up && !trendUp) { score -= 0.5; reasons.push('突破布林通道上軌，短期過熱'); }
+  }
+
+  // ① 4 小時趨勢濾網：方向相反時訊號打五折
+  let raw = max ? score / max : 0;
+  const h4 = toH4(candles), h4c = h4.map(k => k.c), h4ma = sma(h4c, 50), h4now = h4ma.at(-1), h4prev = h4ma.at(-4);
+  let htf = 0;
+  const extraWarn = [];
+  if (h4now != null) {
+    htf = price > h4now && (h4prev == null || h4now >= h4prev) ? 1 : price < h4now && (h4prev == null || h4now <= h4prev) ? -1 : 0;
+    const dir = htf > 0 ? '向上' : htf < 0 ? '向下' : '盤整';
+    if (htf && Math.sign(raw) === -htf && Math.abs(raw) > 0.05) {
+      raw *= 0.5;
+      reasons.unshift(`4 小時趨勢${dir}，和 1 小時訊號相反，分數打五折（逆勢單容易失敗）`);
+      extraWarn.push('與 4 小時趨勢相反');
+    } else if (htf) {
+      raw = Math.max(-1, Math.min(1, raw * 1.15));
+      reasons.unshift(`4 小時趨勢${dir}（價格在 4 小時 MA50 ${htf > 0 ? '之上' : '之下'}），${Math.sign(raw) === htf ? '和 1 小時同方向' : '1 小時還沒跟上'}`);
+    } else reasons.unshift('4 小時趨勢：盤整，沒有明確方向');
+  } else reasons.unshift('4 小時趨勢：資料不足，略過濾網');
+
+  const out = conclude({ score: raw, n, need: sl, thin, vol, volLv, horizon: 'short', price, atr: a, reasons, stopL, stopS, extraWarn });
+  return { ...out, v2: true, rsi: r, mf: m7, ms: m25, m99, fast: f, slow: m, h1, h0, mid, up, lo, slope: linreg(c.slice(-30).map(Math.log)), htf, volRatio, stopL, stopS };
+}
+
+// 共用的結論：依資料量、波動打折 → 判斷多空 → 產生操作建議
+function conclude({ score: raw, n, need, thin, vol, volLv, horizon, price, atr: a, reasons, stopL, stopS, extraWarn = [] }) {
+  const slow = need;
   // 可信度：資料太少、波動太大時把分數往中間壓，避免給出過度肯定的建議
-  const warn = [];
-  let damp = 1, conf = 3;
+  const warn = [...extraWarn];
+  let damp = 1, conf = 3 - extraWarn.length;
   if (thin) { damp *= 0.5; conf -= 2; warn.push(`資料只有 ${n} 根 K 棒，算不出 MA${slow}`); }
   else if (n < slow * 1.5) { damp *= 0.8; conf -= 1; warn.push(`資料偏少（${n} 根）`); }
   if (volLv === 2) { damp *= 0.6; conf -= 2; warn.push(`波動極高（日波動約 ${(vol * 100).toFixed(1)}%）`); }
   else if (volLv === 1) { damp *= 0.8; conf -= 1; warn.push(`波動偏高（日波動約 ${(vol * 100).toFixed(1)}%）`); }
-  const s = Math.max(-1, Math.min(1, score / max)) * damp;
+  const s = Math.max(-1, Math.min(1, raw)) * damp;
   const confLv = conf >= 3 ? 'high' : conf >= 2 ? 'mid' : 'low';
   let verdict, cls;
   if (s > 0.45) [verdict, cls] = ['強烈偏多', 'buy'];
@@ -588,9 +727,12 @@ function analyze(candles, { fast, slow, horizon, dvol, perDay }) {
   let action;
   const k = volLv ? 3 : 2; // 高波動時停損放寬，避免一下就被洗出場
   if (horizon === 'short') {
-    const stop = price - k * a, target = price + (k + 1) * a;
-    if (cls === 'buy') action = `短線可考慮小量分批進場；參考停損 ${fmt(stop)}（約 ${k}×ATR），參考目標 ${fmt(target)}。`;
-    else if (cls === 'sell') action = `短線偏弱，持有者可考慮減碼或把停損上移；不建議追空新手操作。參考壓力 ${fmt(price + k * a)}。`;
+    // 有前波低點（高點）而且距離合理（1～4 倍 ATR）時，停損放在它外側，比固定 ATR 更貼近市場結構
+    const okL = stopL != null && price - stopL >= a && price - stopL <= 4 * a, okS = stopS != null && stopS - price >= a && stopS - price <= 4 * a;
+    const stop = okL ? stopL : price - k * a, risk = price - stop, target = price + risk * 1.5;
+    const stopTxt = okL ? '前波低點下方' : `約 ${k}×ATR`;
+    if (cls === 'buy') action = `短線可考慮小量分批進場；參考停損 ${fmt(stop)}（${stopTxt}），參考目標 ${fmt(target)}（風險報酬比 1:1.5）。`;
+    else if (cls === 'sell') action = `短線偏弱，持有者可考慮減碼或把停損上移；不建議追空新手操作。參考壓力 ${fmt(okS ? stopS : price + k * a)}${okS ? '（前波高點）' : ''}。`;
     else action = `方向不明，建議等待突破 ${fmt(price + k * a)} 或跌破 ${fmt(price - k * a)} 再行動。`;
   } else if (thin) {
     action = `上市時間太短（只有 ${n} 根日 K），長期指標還算不出來。新幣常在上市初期大起大落，建議先觀察，或只用很小的部位。`;
@@ -600,7 +742,7 @@ function analyze(candles, { fast, slow, horizon, dvol, perDay }) {
     else action = '長期處於盤整，可維持原本定期定額計畫，不宜重壓。';
   }
   if (volLv) action += ` 波動${volLv === 2 ? '極' : '偏'}高：部位建議${volLv === 2 ? '降到平常的 1/3' : '減半'}，停損已放寬到 ${k}×ATR。`;
-  return { score: s, verdict, cls, reasons, action, rsi: r, atr: a, price, mf, ms, fast, slow, h1, h0, mid, up, lo, slope, vol, volLv, thin, n, conf: confLv, warn };
+  return { score: s, verdict, cls, reasons, action, atr: a, price, vol, volLv, thin, n, conf: confLv, warn };
 }
 
 /* ================= 格式化 ================= */
@@ -935,7 +1077,7 @@ function renderStickyBar(p) {
 
 // ⓘ 指標說明按鈕（內容在 learn.js）
 const ib = (k, label = '') => `<button type="button" class="info" data-learn="${k}" aria-label="說明：${label || k}">ⓘ</button>`;
-const reasonKey = r => (/RSI/.test(r) ? 'rsi' : /MACD/.test(r) ? 'macd' : /布林/.test(r) ? 'boll' : /迴歸/.test(r) ? 'slope' : /MA\d/.test(r) ? 'ma' : '');
+const reasonKey = r => (/RSI/.test(r) ? 'rsi' : /MACD/.test(r) ? 'macd' : /布林/.test(r) ? 'boll' : /迴歸/.test(r) ? 'slope' : /4 小時/.test(r) ? 'htf' : /量/.test(r) ? 'volume' : /高點|低點|結構/.test(r) ? 'structure' : /MA\d/.test(r) ? 'ma' : '');
 function adviceCard(title, a) {
   const pos = ((a.score + 1) / 2) * 100;
   const CONF = { high: '高', mid: '中', low: '低' };
@@ -954,10 +1096,11 @@ function renderAnalysis() {
   // 台股沒有小時線，短期改用日線的 5 日 / 20 日均線
   // 波動率用日線算（比較穩）；新幣日線太少時改用小時線推算
   const dvol = dailyVol(state.daily, 1) ?? (tw ? null : dailyVol(state.hourly, isStock(sym) ? 6.5 : 24));
-  const short = analyze(tw ? state.daily : state.hourly, tw ? { fast: 5, slow: 20, horizon: 'short', dvol } : { fast: 20, slow: 50, horizon: 'short', dvol });
+  const short = tw ? analyze(state.daily, { fast: 5, slow: 20, horizon: 'short', dvol }) : analyzeShort(state.hourly, { dvol, perDay: isStock(sym) ? 6.5 : 24 });
   const long = analyze(state.daily, { fast: 50, slow: 200, horizon: 'long', dvol });
   state.longSignal[sym] = long;
-  $('#short-card').innerHTML = adviceCard(tw ? '短期建議（日線 5/20 日均線，數天～數週）' : '短期建議（1 小時線，數小時～數天）', short);
+  $('#short-card').innerHTML = adviceCard(tw ? '短期建議（日線 5/20 日均線，數天～數週）' : '短期建議（1 小時線＋4 小時濾網，數小時～數天）', short)
+    + (tw ? '' : '<p class="bt-link"><button type="button" class="mini" id="bt-open">🧪 回測新舊邏輯</button></p>');
   $('#long-card').innerHTML = adviceCard('長期建議（日線，數週～數月）', long);
   const wr = document.querySelector(`#watch-table tr[data-sym="${sym}"] td:nth-child(4)`);
   if (wr) wr.innerHTML = badge(long);
@@ -1020,7 +1163,7 @@ function initChart() {
     chart,
     candle: chart.addCandlestickSeries({ upColor: '#2ebd85', downColor: '#f6465d', borderVisible: false, wickUpColor: '#2ebd85', wickDownColor: '#f6465d' }),
     vol: chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false }),
-    ma20: line('#f0b90b', LWC.LineStyle.Solid), ma50: line('#4aa3ff', LWC.LineStyle.Solid),
+    ma: [line('#f0b90b', LWC.LineStyle.Solid), line('#4aa3ff', LWC.LineStyle.Solid), line('#e377c2', LWC.LineStyle.Solid)],
     fc2h: line('rgba(160,120,255,.45)', LWC.LineStyle.Dotted), fc2l: line('rgba(160,120,255,.45)', LWC.LineStyle.Dotted),
     fc1h: line('rgba(170,135,255,.8)', LWC.LineStyle.Dashed), fc1l: line('rgba(170,135,255,.8)', LWC.LineStyle.Dashed),
     fcm: line('#c4a8ff', LWC.LineStyle.Dashed, 2),
@@ -1032,6 +1175,11 @@ function initChart() {
 function setChartMsg(t) { const el = $('#chart-msg'); el.textContent = t; el.hidden = !t; }
 const toBar = (k, f) => ({ time: T(k.t), open: k.o * f, high: k.h * f, low: k.l * f, close: k.c * f });
 const toVol = k => ({ time: T(k.t), value: k.v, color: k.c >= k.o ? 'rgba(46,189,133,.35)' : 'rgba(246,70,93,.35)' });
+// 圖上的均線跟著分析走：分 / 小時線畫短期分析用的 MA7 / 25 / 99，日 / 週線畫 MA20 / 50 / 200
+const chartMAs = () => (INTRADAY.includes(effTf()) ? SHORT_MA : [20, 50, 200]);
+function syncMaLegend() {
+  chartMAs().forEach((n, i) => { const el = document.getElementById('ma-lg' + i); if (el) el.textContent = 'MA' + n; });
+}
 function maData(all, n, f) {
   return sma(all.map(k => k.c), n).flatMap((v, i) => (v == null ? [] : [{ time: T(all[i].t), value: v * f }]));
 }
@@ -1043,7 +1191,8 @@ function drawChart(reset = false) {
   const f = fx();
   cv.candle.setData(all.map(k => toBar(k, f)));
   cv.vol.setData(all.some(k => k.v > 0) ? all.map(toVol) : []);
-  cv.ma20.setData(maData(all, 20, f)); cv.ma50.setData(maData(all, 50, f));
+  chartMAs().forEach((n, i) => cv.ma[i].setData(maData(all, n, f)));
+  syncMaLegend();
   drawForecast();
   if (reset) cv.chart.timeScale().setVisibleLogicalRange({ from: all.length - 120, to: all.length + FORECAST_BARS / 2 });
   else if (range) cv.chart.timeScale().setVisibleLogicalRange(range);
@@ -1068,7 +1217,7 @@ function queueDraw() {
     try {
       cv.candle.update(toBar(k, f));
       if (k.v > 0) cv.vol.update(toVol(k));
-      for (const [s, n] of [[cv.ma20, 20], [cv.ma50, 50]]) if (all.length >= n) s.update({ time: T(k.t), value: all.slice(-n).reduce((a, x) => a + x.c, 0) / n * f });
+      for (const [i, n] of chartMAs().entries()) if (all.length >= n) cv.ma[i].update({ time: T(k.t), value: all.slice(-n).reduce((a, x) => a + x.c, 0) / n * f });
     } catch { drawChart(); }
     renderLegend();
   });

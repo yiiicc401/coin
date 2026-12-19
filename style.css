@@ -469,3 +469,18 @@ footer { padding: 8px 16px 20px; }
 .sl-wrap input { border: 0; width: 150px; background: transparent; }
 .sl-wrap[hidden] { display: none; }
 @media (max-width: 600px) { #order-form .sl-wrap { grid-column: 1 / -1; } .sl-wrap input { flex: 1; width: auto; font-size: 16px; } }
+
+/* ================= 短期回測 ================= */
+.legend b { font-weight: inherit; }
+.bt-link { margin: 8px 0 0; }
+.bt-link .mini { margin-left: 0; }
+.bt-box { max-width: 520px; }
+.bt-h { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.bt-table { width: 100%; min-width: 0 !important; table-layout: fixed; }
+.bt-table th:first-child { width: 42%; }
+.bt-table td, .bt-table th { white-space: normal !important; }
+.bt-table td:first-child { overflow-wrap: anywhere; }
+.bt-table td span { white-space: nowrap; }
+.bt-table th, .bt-table td { text-align: right; padding: 6px 8px; vertical-align: top; }
+.bt-table th:first-child, .bt-table td:first-child { text-align: left; }
+.bt-table td.bt-win { background: rgba(46,189,133,.12); }
