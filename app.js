@@ -23,7 +23,7 @@ const FH_WS = 'wss://ws.finnhub.io?token=';
 // 美股資料改由網站的 Cloudflare Worker 代查（金鑰存在伺服器端），使用者不需要自己的金鑰
 const US_API = (window.API_BASE || '').replace(/\/+$/, '');
 const hasUS = () => !!US_API;
-const APP_VERSION = '20261219a'; // 與 index.html 的 ?v=、version.json 一致
+const APP_VERSION = '20261219b'; // 與 index.html 的 ?v=、version.json 一致
 // 台股：FinMind 公開資料（免金鑰，日線，每日收盤後更新）
 const FINMIND = 'https://api.finmindtrade.com/api/v4/data';
 // 台股名稱同時有美股 ADR 時，搜尋建議一併列出
@@ -1194,7 +1194,11 @@ function drawChart(reset = false) {
   chartMAs().forEach((n, i) => cv.ma[i].setData(maData(all, n, f)));
   syncMaLegend();
   drawForecast();
-  if (reset) cv.chart.timeScale().setVisibleLogicalRange({ from: all.length - 120, to: all.length + FORECAST_BARS / 2 });
+  if (reset) {
+    // 使用者拖過價格軸後圖表會關掉自動縮放；換商品 / 週期或按 ⟲ 時恢復，讓價格回到畫面中
+    cv.chart.priceScale('right').applyOptions({ autoScale: true });
+    cv.chart.timeScale().setVisibleLogicalRange({ from: all.length - 120, to: all.length + FORECAST_BARS / 2 });
+  }
   else if (range) cv.chart.timeScale().setVisibleLogicalRange(range);
   renderLegend();
 }
