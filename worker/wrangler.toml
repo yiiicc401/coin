@@ -8,13 +8,10 @@ account_id = "94e741ed6847734b4fcc0e675dfc77b0"
 [triggers]
 crons = ["* * * * *"]
 
-# 以下是機密，不寫在這裡，由 GitHub Actions 從 repo secrets 設定：
-#   LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN、FIREBASE_SERVICE_ACCOUNT、
-#   FINNHUB_API_KEY、TWELVEDATA_API_KEY、ANTHROPIC_API_KEY（問 AI）
+# 以下三個是機密，不寫在這裡，由 GitHub Actions 從 repo secrets 設定：
+#   LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN、FIREBASE_SERVICE_ACCOUNT
 
 [vars]
 SITE_URL = "https://yiiicc401.github.io/coin/"
 # 可以呼叫美股資料代理（/api/...）的網站
 ALLOWED_ORIGINS = "https://yiiicc401.github.io"
-# Firebase 的 Web API Key（和網站 firebase-config.js 裡的一樣，不是密碼）：用來確認「問 AI」的使用者有登入
-FIREBASE_WEB_API_KEY = "AIzaSyDj1LDoMx7sRGZoMr_cO63Ut7ap0vvrgak"

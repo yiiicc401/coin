@@ -126,20 +126,3 @@ LINE 小幫手要用它讀寫你們在 Firebase 的資料。
 6. `line-config.js` 裡的 `window.API_BASE` 要是小幫手的網址（例如 `https://coin-line-bot.xxx.workers.dev`）。
 
 免費額度是**所有使用者共用**：Finnhub 每分鐘 60 次（報價暫存 10 秒）、Twelve Data 每分鐘 8 次 / 每天 800 次（日線暫存 30 分鐘、小時線 5 分鐘）。使用者多、看的美股種類很多時可能偶爾讀不到，稍後會自動恢復。
-
-## 問 AI（Claude，網站提供，使用者不用金鑰）
-
-網站右下角的「🤖 問 AI」由同一個 Cloudflare Worker 代為呼叫 Claude API，金鑰只存在伺服器端。使用者要**登入**才能問，每人每天 20 次、全站每天 300 次（在 `worker/src/index.js` 的 `AI_PER_USER`、`AI_PER_DAY` 調整）。
-
-1. 到 Claude Console（<https://platform.claude.com>）登入 → **API Keys** → Create Key，複製以 `sk-ant-` 開頭的金鑰。Claude API 是**另外計費**的，跟 Claude 的訂閱方案分開，需要先在 Console 的 Billing 儲值。
-2. 建議在 Console 的 **Limits** 設定每月花費上限，避免被大量使用時費用失控。
-3. GitHub → Settings → Secrets and variables → Actions → New repository secret，新增：
-
-| Name | Secret |
-|---|---|
-| `ANTHROPIC_API_KEY` | Claude 的 API 金鑰（`sk-ant-...`） |
-
-4. Actions →「部署 LINE 通知小幫手」→ Run workflow。
-5. 打開小幫手網址（不加 `/webhook`），確認「ANTHROPIC_API_KEY（問 AI）」是 ✅。
-
-使用的模型是 Claude Opus 5.5（低思考強度，回得快）。每題大約花費新台幣 1 元（依問題長度與是否附上畫面資料而定）；全站每天上限 300 題，最多約新台幣 300 元／天，所以第 2 步的花費上限很重要。實際用量可以在 Console 的 Usage 頁面查看。
