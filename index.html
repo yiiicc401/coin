@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>加密貨幣 · 美股 · 台股 模擬交易</title>
-<link rel="stylesheet" href="style.css?v=20261219b" />
+<link rel="stylesheet" href="style.css?v=20261221a" />
 </head>
 <body>
 <div id="sticky-bar" aria-hidden="true">
@@ -325,6 +325,29 @@
   </div>
 </div>
 
+<button id="ai-fab" type="button" aria-label="問 AI">🤖 問 AI</button>
+<section id="ai-panel" hidden aria-label="問 AI">
+  <div class="ai-head">
+    <b>🤖 問 AI</b>
+    <span class="ai-head-act">
+      <button type="button" class="mini" id="ai-new">新對話</button>
+      <button type="button" class="x" id="ai-close" aria-label="關閉">✕</button>
+    </span>
+  </div>
+  <div id="ai-msgs" aria-live="polite"></div>
+  <div id="ai-login" class="ai-login" hidden>
+    <p>登入後就可以問 AI（每人每天 20 次）。</p>
+    <button type="button" class="primary" id="ai-login-btn">登入 / 註冊</button>
+  </div>
+  <form id="ai-form" hidden>
+    <label class="ai-ctx"><input type="checkbox" id="ai-ctx" checked /> 附上 <span id="ai-ctx-sym">目前商品</span> 的建議和我的模擬帳戶</label>
+    <div class="ai-row">
+      <textarea id="ai-q" rows="2" maxlength="1000" placeholder="輸入問題，Enter 送出、Shift+Enter 換行"></textarea>
+      <button type="submit" id="ai-send" class="primary">送出</button>
+    </div>
+    <p class="ai-foot"><span id="ai-left"></span><span>AI 可能出錯，回答僅供學習參考，不構成投資建議。</span></p>
+  </form>
+</section>
 <div id="bt-modal" class="modal" hidden>
   <div class="modal-box bt-box" role="dialog" aria-labelledby="bt-title">
     <button class="modal-x x" id="bt-close" type="button" aria-label="關閉">✕</button>
@@ -370,13 +393,14 @@
 <div id="tour" hidden><div id="tour-hole"></div><div id="tour-card" role="dialog" aria-live="polite"></div></div>
 
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="firebase-config.js?v=20261219b"></script>
-<script src="line-config.js?v=20261219b"></script>
-<script src="app.js?v=20261219b"></script>
-<script src="draw.js?v=20261219b"></script>
-<script src="learn.js?v=20261219b"></script>
-<script src="calc.js?v=20261219b"></script>
-<script src="backtest.js?v=20261219b"></script>
-<script type="module" src="auth.js?v=20261219b"></script>
+<script src="firebase-config.js?v=20261221a"></script>
+<script src="line-config.js?v=20261221a"></script>
+<script src="app.js?v=20261221a"></script>
+<script src="draw.js?v=20261221a"></script>
+<script src="learn.js?v=20261221a"></script>
+<script src="calc.js?v=20261221a"></script>
+<script src="backtest.js?v=20261221a"></script>
+<script src="ai.js?v=20261221a"></script>
+<script type="module" src="auth.js?v=20261221a"></script>
 </body>
 </html>
