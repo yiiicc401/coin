@@ -503,6 +503,8 @@ footer { padding: 8px 16px 20px; }
 .ai-user { align-self: flex-end; background: #1f6feb; color: #fff; border-bottom-right-radius: 4px; }
 .ai-assistant { align-self: flex-start; background: #1f2630; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .ai-err { border-color: rgba(246,70,93,.5); color: #ffb4bd; }
+.ai-note-wait { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.ai-err #ai-retry { margin-top: 8px; }
 .ai-empty { color: var(--muted); line-height: 1.6; }
 .ai-sugs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .ai-sug { text-align: left; padding: 8px 10px; border-radius: 8px; background: #1f2630; border: 1px solid var(--line); color: var(--text); cursor: pointer; }

@@ -57,7 +57,22 @@ async function apiError(res, name) {
   if (res.status === 401 || res.status === 403 || /API key not valid|invalid.*key|incorrect api key/i.test(msg)) return new Error(`${name} 金鑰無效或沒有權限，請到「⚙️ 設定」檢查`);
   if (res.status === 402 || /insufficient_quota|exceeded your current quota|credit balance|insufficient credits/i.test(msg)) return new Error(`${name} 回覆：帳戶餘額不足，請儲值或改用免費的 Gemini / OpenRouter 免費模型`);
   if (res.status === 429) return new Error(`${name} 回覆：用量超過限制（免費額度或速率限制），請稍後再試或換一個模型${msg ? `。原因：${msg}` : ''}`);
+  if (BUSY(res.status)) return new Error(`${name} 伺服器目前太忙（${res.status}），已自動重試仍失敗。等一下按「重試」，或到「⚙️ 設定」換一個模型`);
   return new Error(`${name} 回覆錯誤（${res.status}）${msg ? `：${msg}` : ''}`);
+}
+// 伺服器忙碌（503 等）是暫時的：自動等幾秒重試，onWait 用來在畫面上顯示「重試中」
+const BUSY = s => [500, 502, 503, 504, 529].includes(s);
+const sleep = (ms, signal) => new Promise(r => { const t = setTimeout(r, ms); signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+async function fetchRetry(url, opts, onWait) {
+  const waits = [2, 5];
+  for (let i = 0; ; i++) {
+    const res = await fetch(url, opts);
+    if (res.ok || !BUSY(res.status) || i >= waits.length || opts.signal?.aborted) return res;
+    res.body?.cancel().catch(() => {});
+    onWait?.(`伺服器忙碌，${waits[i]} 秒後自動重試（${i + 1}/${waits.length}）…`);
+    await sleep(waits[i] * 1000, opts.signal);
+    onWait?.('');
+  }
 }
 // 讀 Server-Sent Events，每個 data: 的 JSON 交給 onData
 async function readSSE(res, onData, signal) {
@@ -120,24 +135,38 @@ async function listModels(p, k) {
 let SDK = null;
 async function claudeClient(k) {
   SDK ||= (await import('./vendor/anthropic-sdk.mjs')).default;
-  return new SDK({ apiKey: k, dangerouslyAllowBrowser: true, maxRetries: 1 });
+  return new SDK({ apiKey: k, dangerouslyAllowBrowser: true, maxRetries: 2 });
 }
 const CLAUDE_NEW = /^claude-(opus-5|sonnet-5|haiku-5|fable|mythos)/;          // 支援 effort 的新模型
 const CLAUDE_FALLBACK = /^claude-(opus-5|sonnet-5-5|fable-5-[12])/;          // 支援伺服器端拒答備援
 
 // 送出一題：依服務商串流回答，每收到一段就呼叫 onText
-async function stream(msgs, ctx, onText, signal) {
+async function stream(msgs, ctx, onText, signal, onWait) {
   const p = cfg.provider, k = key(), m = model(), name = PROVIDERS[p].name;
   // 網頁資料只附在最新一題
   const last = msgs.at(-1), lastText = ctx ? `<目前網頁資料>\n${ctx}\n</目前網頁資料>\n\n${last.content}` : last.content;
   const turns = [...msgs.slice(0, -1), { role: 'user', content: lastText }];
 
   if (p === 'gemini') {
-    const res = await fetch(`${GM_BASE}/models/${encodeURIComponent(m)}:streamGenerateContent?alt=sse`, {
-      method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': k },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents: turns.map(t => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.content }] })) }),
-    });
-    if (!res.ok) throw await apiError(res, name);
+    const body = JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents: turns.map(t => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.content }] })) });
+    const go = id => fetchRetry(`${GM_BASE}/models/${encodeURIComponent(id)}:streamGenerateContent?alt=sse`, {
+      method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': k }, body }, onWait);
+    let res = await go(m);
+    // 這個模型太忙或額度用完（額度是每個模型分開算）：自動改用其他模型回答
+    if (!res.ok && (BUSY(res.status) || res.status === 429) && !signal.aborted) {
+      const first = await apiError(res, name);
+      let list = modelList.gemini;
+      if (!list) { try { list = modelList.gemini = await listModels('gemini', k); } catch { list = []; } }
+      const alts = list.map(o => o.id).filter(id => id !== m && /flash/.test(id) && !/exp|preview/.test(id)).slice(0, 2);
+      for (const alt of alts) {
+        onWait?.(`${m} 目前無法回答，改用 ${alt}…`);
+        res = await go(alt);
+        if (res.ok) { onWait?.(''); onText(`（${m} 目前太忙，這題改用 ${alt} 回答）\n\n`); break; }
+        if (signal.aborted || !(BUSY(res.status) || res.status === 429)) break;
+      }
+      onWait?.('');
+      if (!res.ok) throw res.bodyUsed ? first : await apiError(res, name);
+    } else if (!res.ok) throw await apiError(res, name);
     let blocked = null;
     await readSSE(res, j => {
       const c = j.candidates?.[0];
@@ -149,11 +178,11 @@ async function stream(msgs, ctx, onText, signal) {
     return;
   }
   if (p === 'openrouter' || p === 'openai') {
-    const res = await fetch(`${p === 'openai' ? OA_BASE : OR_BASE}/chat/completions`, {
+    const res = await fetchRetry(`${p === 'openai' ? OA_BASE : OR_BASE}/chat/completions`, {
       method: 'POST', signal,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${k}`, ...(p === 'openrouter' ? { 'HTTP-Referer': location.origin, 'X-Title': 'Coin Simulator' } : {}) },
       body: JSON.stringify({ model: m, stream: true, messages: [{ role: 'system', content: SYSTEM }, ...turns] }),
-    });
+    }, onWait);
     if (!res.ok) throw await apiError(res, name);
     await readSSE(res, j => {
       if (j.error) throw new Error(`${name} 回覆錯誤：${j.error.message || j.error}`);
@@ -179,6 +208,7 @@ async function stream(msgs, ctx, onText, signal) {
     if (signal.aborted) return;
     if (e instanceof SDK.AuthenticationError || e instanceof SDK.PermissionDeniedError) throw new Error('Claude 金鑰無效或沒有權限，請到「⚙️ 設定」檢查');
     if (e instanceof SDK.RateLimitError) throw new Error('Claude 回覆：用量超過限制，請稍後再試');
+    if (e instanceof SDK.APIError && BUSY(e.status)) throw new Error('Claude 伺服器目前太忙，已自動重試仍失敗，請稍後按「重試」');
     if (e instanceof SDK.APIError) throw new Error(`Claude 回覆錯誤（${e.status ?? '連線'}）：${e.message}`);
     throw e;
   }
@@ -313,7 +343,11 @@ function render() {
       <div class="ai-sugs">${SUGGEST.map(s => `<button type="button" class="ai-sug">${esc(s)}</button>`).join('')}</div>
     </div>`;
   } else {
-    box.innerHTML = chat.map((m, i) => `<div class="ai-msg ai-${m.role}${m.error ? ' ai-err' : ''}">${m.role === 'user' ? esc(m.content).replace(/\n/g, '<br>') : md(m.content) || (busy && i === chat.length - 1 ? '<span class="ai-dots"><i></i><i></i><i></i></span>' : '')}</div>`).join('');
+    const lastI = chat.length - 1;
+    box.innerHTML = chat.map((m, i) => `<div class="ai-msg ai-${m.role}${m.error ? ' ai-err' : ''}">${m.role === 'user' ? esc(m.content).replace(/\n/g, '<br>')
+      : (md(m.content) || (busy && i === lastI && !m.note ? '<span class="ai-dots"><i></i><i></i><i></i></span>' : ''))
+        + (busy && i === lastI && m.note ? `<div class="ai-note-wait">⏳ ${esc(m.note)}</div>` : '')
+        + (m.error && !busy && i === lastI ? '<div><button type="button" class="mini" id="ai-retry">↻ 重試</button></div>' : '')}</div>`).join('');
   }
   box.scrollTop = box.scrollHeight;
   el('#ai-send').textContent = busy ? '停止' : '送出';
@@ -342,7 +376,7 @@ async function ask(q) {
   const ctrl = new AbortController();
   busy = ctrl; render();
   try {
-    await stream(msgs, ctx, t => { ans.content += t; queueRender(); }, ctrl.signal);
+    await stream(msgs, ctx, t => { ans.content += t; queueRender(); }, ctrl.signal, n => { ans.note = n; queueRender(); });
     if (ctrl.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     if (!ans.content.trim()) throw new Error('沒有收到回答，請再試一次或換一個模型');
   } catch (e) {
@@ -350,7 +384,7 @@ async function ask(q) {
     else ans.content = (ans.content ? ans.content + '\n\n' : '') + `⚠️ ${e.message === 'Failed to fetch' ? `連不到 ${PROVIDERS[cfg.provider].name}，請檢查網路` : e.message}`;
     if (!ans.content.replace(/（已停止）/, '').trim() || /⚠️/.test(ans.content)) ans.error = true;
   } finally {
-    busy = null; save(); render();
+    delete ans.note; busy = null; save(); render();
   }
 }
 
@@ -371,6 +405,10 @@ el('#ai-q').addEventListener('keydown', e => {
 el('#ai-msgs').addEventListener('click', async e => {
   const t = e.target;
   if (t.closest('.ai-sug')) return ask(t.closest('.ai-sug').textContent);
+  if (t.id === 'ai-retry' && !busy) {
+    // 拿掉失敗的回答和那一題，重新問一次
+    chat.pop(); const q = chat.pop()?.content || ''; save(); return ask(q);
+  }
   if (t.id === 'ai-key-show') { const k = el('#ai-key'); k.type = k.type === 'password' ? 'text' : 'password'; t.textContent = k.type === 'password' ? '顯示' : '隱藏'; }
   if (t.id === 'ai-load') loadModels(false);
   if (t.id === 'ai-save') {
