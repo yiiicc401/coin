@@ -511,10 +511,8 @@ footer { padding: 8px 16px 20px; }
 .ai-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: aiDot 1s infinite ease-in-out; }
 .ai-dots i:nth-child(2) { animation-delay: .15s; } .ai-dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes aiDot { 0%, 80%, 100% { opacity: .3; } 40% { opacity: 1; } }
-.ai-login { padding: 12px; border-top: 1px solid var(--line); text-align: center; }
-.ai-login p { margin: 0 0 8px; color: var(--muted); }
 #ai-form { display: block; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
-#ai-form[hidden], .ai-login[hidden] { display: none; }
+#ai-form[hidden] { display: none; }
 .ai-ctx { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
 .ai-row { display: flex; gap: 8px; align-items: flex-end; }
 #ai-q { flex: 1; resize: none; min-height: 44px; max-height: 120px; font: inherit; padding: 8px; border-radius: 8px; }
@@ -528,3 +526,20 @@ footer { padding: 8px 16px 20px; }
 }
 #ai-q { background: var(--bg); color: var(--text); border: 1px solid var(--line); width: 100%; min-width: 0; }
 .ai-ctx input { width: auto; margin: 0; }
+.ai-title { display: flex; flex-direction: column; min-width: 0; }
+.ai-title small { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+#ai-gear.on { border-color: #388bfd; color: #79b8ff; }
+.ai-set { display: flex; flex-direction: column; gap: 10px; }
+.ai-set label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.ai-set select, .ai-set input { width: 100%; min-width: 0; font-size: 14px; }
+.ai-key-row { display: flex; gap: 6px; align-items: center; }
+.ai-key-row .mini { margin: 0; white-space: nowrap; height: 32px; }
+.ai-set-intro { margin: 0; line-height: 1.6; }
+.ai-set-intro:empty { display: none; }
+.ai-how { margin: -4px 0 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.ai-how a { color: #4aa3ff; }
+.ai-set-msg { margin: 0; font-size: 12px; min-height: 1em; }
+.ai-set-act { display: flex; gap: 8px; }
+.ai-set-act button { flex: 1; padding: 8px; }
+.ai-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.6; background: #1f2630; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+@media (max-width: 700px) { .ai-set select, .ai-set input { font-size: 16px; } }

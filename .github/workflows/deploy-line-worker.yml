@@ -29,12 +29,10 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           {
             echo 'list<<EOF'
-            for n in LINE_CHANNEL_SECRET LINE_CHANNEL_ACCESS_TOKEN FIREBASE_SERVICE_ACCOUNT FINNHUB_API_KEY TWELVEDATA_API_KEY ANTHROPIC_API_KEY; do
+            for n in LINE_CHANNEL_SECRET LINE_CHANNEL_ACCESS_TOKEN FIREBASE_SERVICE_ACCOUNT FINNHUB_API_KEY TWELVEDATA_API_KEY; do
               if [ -n "${!n}" ]; then echo "$n"; else echo "::warning::GitHub Secrets 沒有設定 $n，略過" >&2; fi
             done
             echo 'EOF'
@@ -45,8 +43,6 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: worker
-          # 安裝 Claude SDK 等套件（package-lock.json 鎖定版本）
-          preCommands: npm ci
           secrets: ${{ steps.sec.outputs.list }}
         env:
           LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
@@ -54,4 +50,3 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
