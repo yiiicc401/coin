@@ -29,6 +29,11 @@ if (config && config.apiKey) {
         catch (e) { if (e.code === 'auth/popup-blocked') await A.signInWithRedirect(auth, p); else throw e; }
       },
       reset: email => A.sendPasswordResetEmail(auth, email),
+      // 問 AI：Worker 用這個 token 確認是哪位登入的使用者（每人每天有次數上限）
+      async idToken() {
+        const u = auth.currentUser; if (!u) throw new Error('請先登入');
+        return u.getIdToken();
+      },
       signOut: () => A.signOut(auth),
       // LINE 綁定：產生 10 分鐘有效的 6 碼綁定碼，使用者傳給 LINE 官方帳號後由 Worker 完成綁定
       async createLinkCode() {
